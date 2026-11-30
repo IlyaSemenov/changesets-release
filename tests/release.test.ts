@@ -696,8 +696,11 @@ describe("dry run", () => {
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
     expect(result.questions).toEqual([])
-    expect(result.output).toContain(`${packageName} 1.0.0 → 1.0.1 (patch)`)
-    expect(result.output).toMatch(/Release notes:\n {2}### Patch Changes\n\n {2}- \w+: Fix a bug\./)
+    expect(result.output).toMatch(
+      new RegExp(
+        `\\n${packageName} 1\\.0\\.0 → 1\\.0\\.1 \\(patch\\)\\n {2}### Patch Changes\\n\\n {2}- \\w+: Fix a bug\\.`,
+      ),
+    )
     expect(result.output).toContain("CHANGELOG.md")
     expect(result.output).toContain(
       "Dry run: nothing was changed. Not run: bun.lock update, release:check.",
@@ -758,7 +761,7 @@ describe("dry run", () => {
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
     expect(result.output).toContain(
-      `Dependency ranges:\n  ${packageName}: dependencies dep file:./vendor/dep → file:./vendor/dep/\n`,
+      `\n${packageName} 1.0.0 → 1.0.1 (patch)\n  dependencies dep file:./vendor/dep → file:./vendor/dep/\n\n`,
     )
   })
 

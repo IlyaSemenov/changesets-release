@@ -1907,19 +1907,27 @@ function printSummary(ctx: Context, workspace: Workspace, summary: ReleaseSummar
   const { releases, publishPlan } = summary
   const tagged = getTagged(releases)
   const publications = sortByName(publishPlan.filter(entry => entry.kind === "publish"))
-  ctx.log("")
-  ctx.log(styleText("bold", summary.subject))
-  ctx.log(
-    releases
-      .map(entry => {
-        const planned = summary.plan.find(item => item.name === entry.name)!
-        return `  ${entry.name} ${entry.oldVersion} → ${entry.version} (${formatBump(planned, summary.releasedDependencies.get(entry.name))})`
-      })
-      .join("\n"),
-  )
-  if (summary.implied.length > 0) {
+  // One block per package: the version change, then its dependency ranges and release notes.
+  for (const entry of releases) {
+    const planned = summary.plan.find(item => item.name === entry.name)!
+    const bump = formatBump(planned, summary.releasedDependencies.get(entry.name))
+    const ranges = summary.rangeChanges
+      .filter(({ name }) => name === entry.name)
+      .map(({ change }) => formatDependencyRangeChange(change))
+    const details = [
+      ...(ranges.length > 0 ? [ranges.join("\n")] : []),
+      summary.notes.get(entry.name)!,
+    ]
     ctx.log(
-      `\nAlso applies the pending changesets of ${summary.implied.join(", ")}, which the release includes along with the selected packages.`,
+      `\n${styleText("bold", `${entry.name} ${entry.oldVersion} → ${entry.version} (${bump})`)}`,
+    )
+    ctx.log(indent(details.join("\n\n"), 2))
+  }
+  if (summary.implied.length > 0) {
+    const [subject, verb, pronoun] =
+      summary.implied.length === 1 ? ["is", "it", "its"] : ["are", "them", "their"]
+    ctx.log(
+      `\n${summary.implied.join(", ")} ${subject} not in --only, but Changesets releases ${verb} anyway, so the release also applies ${pronoun} pending changesets.`,
     )
   }
   const kept = [...summary.deferred, ...summary.split.map(({ kept }) => kept)]
@@ -1932,25 +1940,6 @@ function printSummary(ctx: Context, workspace: Workspace, summary: ReleaseSummar
       `.changeset/${applied.id}.md applies to ${listBumpedPackages(applied).join(", ")} and stays for ${listBumpedPackages(kept).join(", ")}.`,
     )
   }
-  if (summary.rangeChanges.length > 0) {
-    ctx.log(`\n${styleText("bold", "Dependency ranges:")}`)
-    ctx.log(
-      summary.rangeChanges
-        .map(({ name, change }) => `  ${name}: ${formatDependencyRangeChange(change)}`)
-        .join("\n"),
-    )
-  }
-  ctx.log(`\n${styleText("bold", "Release notes:")}`)
-  ctx.log(
-    releases
-      .map(entry => {
-        const notes = summary.notes.get(entry.name)!
-        return project.monorepo
-          ? `  ${styleText("bold", `${entry.name}@${entry.version}`)}\n${indent(notes, 4)}`
-          : indent(notes, 2)
-      })
-      .join("\n\n"),
-  )
   ctx.log(`\n${styleText("bold", "Changes:")}\n${indent(summary.diffStat, 2)}`)
   const { localPublications } = summary
   const isLocal = (entry: PublishPlanEntry) =>
@@ -2028,13 +2017,18 @@ function formatGitHubReleaseMark(entry: PackageRelease, mainPackage: string | nu
   return getLatestMark(entry, mainPackage) ? " (latest)" : ""
 }
 
-/** Formats the bump type and the annotation for a package without a changeset, including its released dependencies. */
+/**
+ * Formats the bump type and, for a package without a changeset of its own, why the release includes it: its released dependencies, when there are any.
+ *
+ * Says "of its own" because the notes of such a package still list the changes that Changesets generates for it.
+ */
 function formatBump(entry: PlannedRelease, dependencies: PackageRelease[] = []) {
   if (entry.hasChangeset) {
     return entry.type
   }
-  const reason = dependencies.length > 0 ? `: depends on ${formatVersions(dependencies)}` : ""
-  return `${entry.type}, no changeset${reason}`
+  return dependencies.length > 0
+    ? `${entry.type}, depends on ${formatVersions(dependencies)}`
+    : `${entry.type}, no changeset of its own`
 }
 
 function formatState(state: ReleaseState) {

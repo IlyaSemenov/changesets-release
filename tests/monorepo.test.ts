@@ -181,9 +181,8 @@ describe("monorepo release", () => {
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
     expect(result.output).toContain(subject)
-    expect(result.output).toContain("alpha 1.0.0 → 1.1.0 (minor)")
     expect(result.output).toMatch(
-      /alpha@1\.1\.0\n {4}### Minor Changes\n\n {4}- \w+: Add a feature\.\n\n {2}@fixture\/beta@1\.0\.1\n/,
+      /\nalpha 1\.0\.0 → 1\.1\.0 \(minor\)\n {2}### Minor Changes\n\n {2}- \w+: Add a feature\.\n\n@fixture\/beta 1\.0\.0 → 1\.0\.1 \(patch\)\n/,
     )
     expect(result.output).toMatch(/Fix a bug\.\n\nChanges:/)
     expect(result.output).toContain(
@@ -202,8 +201,10 @@ describe("monorepo release", () => {
     })
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
-    expect(result.output).toContain("  alpha 1.0.0 → 1.0.1 (patch)\n")
-    expect(result.output).toContain("  @fixture/beta 1.0.0 → 1.0.1 (patch, no changeset)\n")
+    expect(result.output).toContain("\nalpha 1.0.0 → 1.0.1 (patch)\n")
+    expect(result.output).toContain(
+      "\n@fixture/beta 1.0.0 → 1.0.1 (patch, no changeset of its own)\n",
+    )
   })
 
   it("previews the committed Changesets configuration in a dry run", async () => {
@@ -223,7 +224,7 @@ describe("monorepo release", () => {
   })
 
   it.each([
-    ["fixed", "(patch, no changeset)", ["alpha"]],
+    ["fixed", "(patch, no changeset of its own)", ["alpha"]],
     ["linked", "(patch)", ["alpha", "@fixture/beta"]],
   ] as const)(
     "shows a package's previous version when it is lower than the others in a %s group",
@@ -236,7 +237,7 @@ describe("monorepo release", () => {
       })
       const result = await fixture.run({ dryRun: true })
       expect(result.error).toBeUndefined()
-      expect(result.output).toContain(`  @fixture/beta 0.9.0 → 1.0.1 ${bump}\n`)
+      expect(result.output).toContain(`\n@fixture/beta 0.9.0 → 1.0.1 ${bump}\n`)
     },
   )
 })
@@ -286,9 +287,9 @@ describe("monorepo release with dependent packages", () => {
       const fixture = createDependentFixture()
       const result = await fixture.run(options)
       expect(result.error).toBeUndefined()
-      expect(result.output).toContain("  alpha 1.0.0 → 2.0.0 (major)\n")
+      expect(result.output).toContain("\nalpha 1.0.0 → 2.0.0 (major)\n")
       expect(result.output).toContain(
-        "  @fixture/beta 1.0.0 → 1.0.1 (patch, no changeset: depends on alpha@2.0.0)\n",
+        "\n@fixture/beta 1.0.0 → 1.0.1 (patch, depends on alpha@2.0.0)\n",
       )
     },
   )
@@ -328,7 +329,7 @@ describe("release of some packages", () => {
     const fixture = createFixture({ monorepo: true })
     const result = await fixture.run({ dryRun: true, only: ["@fixture/beta"] })
     expect(result.error).toBeUndefined()
-    expect(result.output).toContain("Release @fixture/beta@1.0.1\n  @fixture/beta 1.0.0 → 1.0.1")
+    expect(result.output).toContain("\n@fixture/beta 1.0.0 → 1.0.1 (patch)\n")
     expect(result.output).toContain("Pending changesets of alpha stay for a later release.")
     expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("")
   })
@@ -347,9 +348,9 @@ describe("release of some packages", () => {
       })
       const result = await fixture.run({ ...options, only: ["alpha"] })
       expect(result.error).toBeUndefined()
-      expect(result.output).toContain("  @fixture/beta 1.0.0 → 1.1.0 (minor)\n")
+      expect(result.output).toContain("\n@fixture/beta 1.0.0 → 1.1.0 (minor)\n")
       expect(result.output).toContain(
-        "Also applies the pending changesets of @fixture/beta, which the release includes along with the selected packages.",
+        "@fixture/beta is not in --only, but Changesets releases it anyway, so the release also applies its pending changesets.",
       )
       expect(result.output).not.toContain("stay for a later release")
       if (options.dryRun) {
@@ -398,7 +399,7 @@ describe("release of some packages", () => {
     const result = await fixture.run({ only: ["alpha"] })
     expect(result.error).toBeUndefined()
     expect(result.output).toContain(
-      `Also applies the pending changesets of @fixture/beta, ${privatePackage.name}, which the release includes along with the selected packages.`,
+      `@fixture/beta, ${privatePackage.name} are not in --only, but Changesets releases them anyway, so the release also applies their pending changesets.`,
     )
     expectPackageReleased(fixture, "packages/alpha", "2.0.0")
     expectPackageReleased(fixture, "packages/beta", "2.0.0")
@@ -548,7 +549,7 @@ describe("dependency ranges", () => {
     const result = await fixture.run()
     expect(result.error).toBeUndefined()
     expect(result.output).toContain(
-      "\nDependency ranges:\n  @fixture/beta: peerDependencies alpha workspace:^1.0.0 → workspace:^2.0.0\n\nRelease notes:\n",
+      "\n@fixture/beta 1.0.0 → 1.0.1 (patch, depends on alpha@2.0.0)\n  peerDependencies alpha workspace:^1.0.0 → workspace:^2.0.0\n\n  ### Patch Changes\n",
     )
   })
 
@@ -561,7 +562,7 @@ describe("dependency ranges", () => {
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
     expect(result.output).toContain(
-      "  @fixture/beta: dependencies alpha >=1.0.0 <2 → >=1.1.0 <2.0.0-0\n",
+      "\n@fixture/beta 1.0.0 → 1.1.0 (minor)\n  dependencies alpha >=1.0.0 <2 → >=1.1.0 <2.0.0-0\n\n",
     )
   })
 
@@ -580,13 +581,13 @@ describe("dependency ranges", () => {
     it("compares with the tag of the previous version", async () => {
       const result = await createEditedFixture({ tagged: true }).run({ dryRun: true })
       expect(result.error).toBeUndefined()
-      expect(result.output).toContain("  @fixture/beta: dependencies external ^1.0.0 → ^1.2.0\n")
+      expect(result.output).toContain("\n  dependencies external ^1.0.0 → ^1.2.0\n")
     })
 
     it("compares with HEAD without the tag", async () => {
       const result = await createEditedFixture({ tagged: false }).run({ dryRun: true })
       expect(result.error).toBeUndefined()
-      expect(result.output).not.toContain("Dependency ranges:")
+      expect(result.output).not.toMatch(/^ {2}\w*[dD]ependencies /m)
     })
   })
 
@@ -601,7 +602,7 @@ describe("dependency ranges", () => {
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
     expect(result.output).toContain(
-      "  @fixture/beta: dependencies external ^1.0.0 → removed\n  @fixture/beta: peerDependencies external added >=1.0.0 <3\n",
+      "\n  dependencies external ^1.0.0 → removed\n  peerDependencies external added >=1.0.0 <3\n",
     )
   })
 
@@ -617,7 +618,7 @@ describe("dependency ranges", () => {
     commitManifest(fixture, "packages/beta", { dependencies: { external: "^1.2.0" } })
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
-    expect(result.output).toContain("  @fixture/beta: dependencies external ^1.0.0 → ^1.2.0\n")
+    expect(result.output).toContain("\n  dependencies external ^1.0.0 → ^1.2.0\n")
   })
 
   it("leaves out development dependencies", async () => {
@@ -626,7 +627,7 @@ describe("dependency ranges", () => {
     commitManifest(fixture, "packages/beta", { devDependencies: { external: "^1.0.0" } })
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
-    expect(result.output).not.toContain("Dependency ranges:")
+    expect(result.output).not.toMatch(/^ {2}\w*[dD]ependencies /m)
   })
 
   it("leaves out private packages", async () => {
@@ -639,7 +640,7 @@ describe("dependency ranges", () => {
     commitManifest(fixture, privatePackage.dir, { dependencies: { external: "^1.0.0" } })
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
-    expect(result.output).not.toContain("Dependency ranges:")
+    expect(result.output).not.toMatch(/^ {2}\w*[dD]ependencies /m)
   })
 })
 
@@ -715,7 +716,7 @@ describe("dependency ranges of packages outside the release", () => {
     commitManifest(fixture, "packages/beta", { dependencies: { external: "^1.2.0" } })
     const result = await fixture.run({ dryRun: true })
     expect(result.error).toBeUndefined()
-    expect(result.output).toContain("  @fixture/beta: dependencies external ^1.0.0 → ^1.2.0\n")
+    expect(result.output).toContain("\n  dependencies external ^1.0.0 → ^1.2.0\n")
     expect(result.output).not.toContain("is published with")
   })
 

@@ -79,10 +79,7 @@ Complete the login in the terminal.
 changesets-release versions the packages and shows the release before asking for confirmation:
 
 ```text
-Release my-package@1.5.0
-  my-package 1.4.2 → 1.5.0 (minor)
-
-Release notes:
+my-package 1.4.2 → 1.5.0 (minor)
   ### Minor Changes
 
   - 3f1c2ab: Add the `timeout` option.
@@ -110,12 +107,14 @@ Steps:
 Release my-package@1.5.0? [y/N]
 ```
 
-When the `dependencies`, `optionalDependencies`, or `peerDependencies` of a package in the release differ from its previous release, whether you or Changesets changed them, the confirmation lists the differences after the packages:
+When the `dependencies`, `optionalDependencies`, or `peerDependencies` of a package in the release differ from its previous release, whether you or Changesets changed them, the confirmation lists the differences above its release notes:
 
 ```text
-Dependency ranges:
-  plugin: peerDependencies core ^0.2.0 → ^0.3.0
-  tool: dependencies core >=0.2.0 <1 → >=0.3.0 <1.0.0-0
+tool 1.2.0 → 1.3.0 (minor)
+  dependencies core >=0.2.0 <1 → >=0.3.0 <1.0.0-0
+
+  ### Minor Changes
+  ...
 ```
 
 A package without the Git tag of its previous version shows only the changes that Changesets makes.
@@ -159,11 +158,15 @@ To keep the `Latest` mark of GitHub Releases on your main package, name it after
 Releases of other packages then leave the mark in place.
 
 Changesets also releases packages that have no changeset of their own, for example when a new version of a dependency no longer fits the range they require.
-The confirmation marks these packages and names their dependencies from the same release:
+The confirmation names their dependencies from the same release:
 
 ```text
-  core 0.2.0 → 0.3.0 (minor)
-  plugin 0.1.1 → 0.1.2 (patch, no changeset: depends on core@0.3.0)
+core 0.2.0 → 0.3.0 (minor)
+  ...
+
+plugin 0.1.1 → 0.1.2 (patch, depends on core@0.3.0)
+  peerDependencies core ^0.2.0 → ^0.3.0
+  ...
 ```
 
 When a public package outside the release has `dependencies`, `optionalDependencies`, or `peerDependencies` that differ from those in its published version, the confirmation warns you, because users keep getting the published ones:
