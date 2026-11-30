@@ -217,10 +217,22 @@ export async function stageWorkTree(ctx: Context) {
   return readCommand(ctx, "git", ["write-tree"])
 }
 
-/** Lists files that differ between two trees. */
-export async function listTreeDifferences(ctx: Context, from: string, to: string) {
-  const output = await readCommand(ctx, "git", ["diff-tree", "-r", "--name-only", "-z", from, to])
-  return output.split("\0").filter(Boolean)
+/** A file that differs between two trees. */
+export interface TreeChange {
+  /** Git's name-status letter: `A` when only the second tree has the file, `D` when only the first one has it, and another letter, such as `M`, when its content or mode differs. */
+  status: string
+  path: string
+}
+
+/** Lists files that differ between two trees, without detecting renames. */
+export async function listTreeChanges(ctx: Context, from: string, to: string) {
+  const output = await readCommand(ctx, "git", ["diff-tree", "-r", "--name-status", "-z", from, to])
+  const fields = output.split("\0").filter(Boolean)
+  const changes: TreeChange[] = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    changes.push({ status: fields[i]!, path: fields[i + 1]! })
+  }
+  return changes
 }
 
 /** Creates an annotated tag with the tag name as its message, as `changeset publish` does. */

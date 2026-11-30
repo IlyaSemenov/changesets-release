@@ -116,6 +116,36 @@ describe("release", () => {
     expect(result.error?.message).toBe("Release cancelled.")
     expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("")
   })
+
+  it("fails and keeps the changes that another process makes during versioning", async () => {
+    const fixture = createFixture()
+    const head = fixture.git("rev-parse", "HEAD")
+    const config = `${fixture.read(".changeset/config.json")}\n`
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          // After `changeset version`, which would consume a new changeset.
+          if (line.includes("install --lockfile-only")) {
+            fixture.write("agent.txt", "agent")
+            fixture.write(".changeset/next.md", "next")
+            fixture.write(".changeset/config.json", config)
+          }
+        },
+      },
+    )
+    expect(result.error?.message).toContain(
+      "Files outside the release changed while it was being prepared, probably by another process:\n  - .changeset/config.json\n  - .changeset/next.md\n  - agent.txt",
+    )
+    expect(result.questions).toEqual([])
+    expect(fixture.git("rev-parse", "HEAD")).toBe(head)
+    expect(fixture.git("diff", "--cached", "--name-only")).toBe("")
+    expect(fixture.git("diff", "--name-only")).toBe(".changeset/config.json")
+    expect(fixture.git("ls-files", "--others", "--exclude-standard")).toBe(
+      ".changeset/next.md\nagent.txt",
+    )
+    expect(fixture.read(".changeset/config.json")).toBe(config)
+  })
 })
 
 describe("package managers", () => {
@@ -177,7 +207,7 @@ describe("release:check", () => {
     expect(JSON.parse(fixture.read("package.json")).version).toBe("1.0.0")
   })
 
-  it("fails when it changes files outside the release", async () => {
+  it("fails and keeps the files when it changes files outside the release", async () => {
     const fixture = createFixture({
       packageJson: {
         scripts: { "release:check": `node -e "require('fs').writeFileSync('generated.txt', '')"` },
@@ -185,7 +215,7 @@ describe("release:check", () => {
     })
     const result = await fixture.run()
     expect(result.error?.message).toContain("release:check changed files:\n  - generated.txt")
-    expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("")
+    expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("?? generated.txt")
   })
 })
 
@@ -628,6 +658,7 @@ describe("checks after the confirmation", () => {
       "The working tree changed after the confirmation:\n  - edited.txt",
     )
     expect(fixture.git("rev-parse", "HEAD")).toBe(head)
+    expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("?? edited.txt")
     expect(fixture.state().npm.publishes).toEqual([])
   })
 

@@ -299,6 +299,75 @@ describe("failure after the release commit", () => {
     expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("")
   })
 
+  it("does not publish on resume and leaves unstaged the files that release:check adds", async () => {
+    const fixture = createFixture({
+      packageJson: {
+        scripts: {
+          "release:check": `node -e "if (process.env.WRITE_FILE) require('fs').writeFileSync('generated.txt', '')"`,
+        },
+      },
+    })
+    fixture.updateState(state => {
+      state.npm.publishFailures[packageName] = "before-upload"
+    })
+    await runInterrupted(fixture, "`changeset publish` failed.")
+    fixture.updateState(state => {
+      state.npm.publishFailures = {}
+    })
+    fixture.env.WRITE_FILE = "1"
+
+    const result = await fixture.run({ resume: true })
+    expect(result.error?.message).toContain("release:check changed files:\n  - generated.txt")
+    expect(fixture.state().npm.publishes).toEqual([])
+    expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("?? generated.txt")
+  })
+
+  it("does not publish on resume and leaves unstaged a file that another process adds during the confirmation", async () => {
+    const fixture = createFixture({ packageJson: { scripts: { "release:check": "exit 0" } } })
+    fixture.updateState(state => {
+      state.npm.publishFailures[packageName] = "before-upload"
+    })
+    await runInterrupted(fixture, "`changeset publish` failed.")
+    fixture.updateState(state => {
+      state.npm.publishFailures = {}
+    })
+
+    const result = await fixture.run(
+      { resume: true },
+      {
+        confirm: () => {
+          fixture.write("agent.txt", "agent")
+          return true
+        },
+      },
+    )
+    expect(result.error?.message).toContain("- agent.txt")
+    expect(fixture.state().npm.publishes).toEqual([])
+    expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("?? agent.txt")
+  })
+
+  it("keeps a changeset that another process adds while release:check runs on resume", async () => {
+    const fixture = createFixture({
+      packageJson: {
+        scripts: {
+          "release:check": `node -e "if (process.env.FAIL_CHECK) { require('fs').writeFileSync('.changeset/next.md', 'next'); process.exit(1) }"`,
+        },
+      },
+    })
+    fixture.updateState(state => {
+      state.npm.publishFailures[packageName] = "before-upload"
+    })
+    await runInterrupted(fixture, "`changeset publish` failed.")
+    fixture.updateState(state => {
+      state.npm.publishFailures = {}
+    })
+    fixture.env.FAIL_CHECK = "1"
+
+    const result = await fixture.run({ resume: true })
+    expect(result.error?.message).toContain("`bun run release:check` failed")
+    expect(fixture.read(".changeset/next.md")).toBe("next")
+  })
+
   it("asks to resume before starting another release", async () => {
     const fixture = createFixture()
     fixture.rejectPushes("refs/tags/*")

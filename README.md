@@ -130,11 +130,14 @@ Press Enter to publish my-package@1.5.0 as alice, Ctrl+C to cancel.
 When npm asks for a one-time password or browser authentication, complete it in the terminal.
 changesets-release never asks for or stores passwords, one-time passwords, or tokens: npm and gh ask for them themselves.
 
-If you decline, or versioning or `release:check` fails, changesets-release restores the working tree and nothing is committed.
-Do not edit files while a release runs: the release also stops and restores the working tree when files or the remote branch change after the confirmation.
-Ctrl+C before the release commit does the same; after it, the release stops, and you [finish it](#finish-an-interrupted-release) with `--resume`.
+Before the release commit, changesets-release reverts versioning changes and commits nothing if you decline, press Ctrl+C, or versioning or `release:check` fails.
+After the release commit, Ctrl+C stops the release, and you [finish it](#finish-an-interrupted-release) with `--resume`.
 Once the [publishing workflow](#publish-from-github-actions) has started, Ctrl+C only stops waiting for it, and the workflow finishes the release.
 Press Ctrl+C again to exit at once without any cleanup.
+
+Do not edit files while a release runs, and pause coding agents that work in the same directory.
+Their changes to package manifests, changelogs, the lockfile, or files in `.changeset/` can end up in the release commit or be reverted with versioning; changes to other files that Git does not ignore stop the release and stay in place.
+The release also stops when the remote branch changes after the confirmation.
 
 To preview a release without changing anything, run:
 

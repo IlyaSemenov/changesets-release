@@ -59,12 +59,13 @@ import {
   listCommitsBySubjectPrefix,
   listCommitTreePaths,
   listTrackedManifestPaths,
-  listTreeDifferences,
+  listTreeChanges,
   pushCommit,
   pushTags,
   readFileAtRevision,
   resolveCommit,
   stageWorkTree,
+  type TreeChange,
   type Upstream,
 } from "./git"
 import {
@@ -241,6 +242,29 @@ interface ReleaseSummary extends PendingRelease {
 }
 
 const changelogFile = "CHANGELOG.md"
+
+/**
+ * Checks whether versioning may make a change: update, delete, or move a changeset, update the prerelease state, a package manifest, or the lockfile, or add or update a changelog.
+ *
+ * Another process, such as a coding agent, may write to the work tree while a release runs, so the release fails on changes that do not match and reverts only changes that match.
+ * It cannot tell apart the changes that another process makes in the same files.
+ */
+function isVersioningChange(project: Project, { status, path }: TreeChange) {
+  if (path === ".changeset/pre.json") {
+    return status !== "A"
+  }
+  // A release starts with a clean work tree, so every pending changeset is committed; versioning adds a changeset only when prerelease mode moves an applied one to `.changeset/pre/`.
+  if (path.startsWith(".changeset/") && path.endsWith(".md") && path !== ".changeset/README.md") {
+    return status !== "A" || path.startsWith(".changeset/pre/")
+  }
+  if (isManifestPath(path) || path === project.lockfile) {
+    return status === "M"
+  }
+  if (path === changelogFile || path.endsWith(`/${changelogFile}`)) {
+    return status !== "D"
+  }
+  return false
+}
 
 /** Specifiers that npm leaves unchanged on publication and that only pnpm replaces. */
 const workspaceSpecifierPrefixes = ["workspace:", "catalog:"]
@@ -649,7 +673,7 @@ async function assertUnreleased(ctx: Context, workspace: Workspace, releases: Pa
  * Versions the packages in the working tree, asks for confirmation, runs `release:check`, and commits the result.
  *
  * With `pendingChecks`, waits for the CI checks after the confirmation; checks can appear while the release is prepared.
- * Restores the working tree when anything fails before the commit.
+ * Reverts versioning changes when anything fails before the commit.
  */
 async function createReleaseCommit(
   ctx: Context,
@@ -680,6 +704,7 @@ async function createReleaseCommit(
     )
 
     const confirmedTree = await stageWorkTree(ctx)
+    await assertOnlyVersioningChanges(ctx, project, confirmedTree)
     const diffStat = await readCommand(ctx, "git", ["diff", "--cached", "--stat"])
     printSummary(ctx, workspace, {
       subject,
@@ -708,7 +733,7 @@ async function createReleaseCommit(
     logStep(ctx, "Committing")
     await runCommand(ctx, "git", ["commit", "--quiet", "--message", subject])
   } catch (error) {
-    await restoreWorkTree(ctx)
+    await revertVersioningChanges(ctx, project)
     throw error
   }
 
@@ -1029,12 +1054,19 @@ async function assertPublishable(
 /** Runs `release:check` and fails when it changes the work tree. */
 async function runReleaseCheck(ctx: Context, workspace: Workspace) {
   logStep(ctx, "Running release:check")
-  const before = await stageWorkTree(ctx)
-  await runCommand(ctx, workspace.project.packageManager, ["run", "release:check"])
-  const after = await stageWorkTree(ctx)
-  if (after !== before) {
-    throw new ReleaseError(
-      `release:check changed files:\n${formatList(await listTreeDifferences(ctx, before, after))}\nMake it leave tracked files intact and ignore generated files in .gitignore.`,
+  try {
+    const before = await stageWorkTree(ctx)
+    await runCommand(ctx, workspace.project.packageManager, ["run", "release:check"])
+    const after = await stageWorkTree(ctx)
+    if (after !== before) {
+      throw new ReleaseError(
+        `release:check changed files:\n${formatList((await listTreeChanges(ctx, before, after)).map(({ path }) => path))}\nMake it leave tracked files intact and ignore generated files in .gitignore.`,
+      )
+    }
+  } finally {
+    // A resumed release starts with the index at HEAD, and a new release stages its changes again before the commit.
+    await readCommand({ ...ctx, signal: undefined }, "git", ["reset", "--quiet"]).catch(
+      (error: Error) => ctx.log(`Could not unstage changes: ${error.message}`),
     )
   }
 }
@@ -1059,6 +1091,19 @@ async function awaitUserBeforePublishing(
   }
 }
 
+/** Fails when the staged work tree has changes that versioning does not make, before the confirmation shows them as a part of the release. */
+async function assertOnlyVersioningChanges(ctx: Context, project: Project, tree: string) {
+  const changes = await listTreeChanges(ctx, "HEAD", tree)
+  const paths = changes
+    .filter(change => !isVersioningChange(project, change))
+    .map(({ path }) => path)
+  if (paths.length > 0) {
+    throw new ReleaseError(
+      `Files outside the release changed while it was being prepared, probably by another process:\n${formatList(paths)}\nCommit or discard these changes, then release again.`,
+    )
+  }
+}
+
 /** Fails when the work tree or the branches changed while the checks ran or the release waited for the user, before these changes reach the release commit. */
 async function assertUnchangedSinceConfirmation(
   ctx: Context,
@@ -1068,7 +1113,7 @@ async function assertUnchangedSinceConfirmation(
   const tree = await stageWorkTree(ctx)
   if (tree !== confirmedTree) {
     throw new ReleaseError(
-      `The working tree changed after the confirmation:\n${formatList(await listTreeDifferences(ctx, confirmedTree, tree))}\nRelease again without changing files during the release.`,
+      `The working tree changed after the confirmation:\n${formatList((await listTreeChanges(ctx, confirmedTree, tree)).map(({ path }) => path))}\nRelease again without changing files during the release.`,
     )
   }
   await fetchRemote(ctx, workspace.upstream.remote)
@@ -1094,16 +1139,33 @@ async function assertWorkTreeAtCommit(ctx: Context, commit: string) {
   }
 }
 
-/** Discards changes made by an unfinished release; the working tree was clean when the release started. */
-async function restoreWorkTree(ctx: Context) {
+/**
+ * Reverts versioning changes after an unfinished release that started with a clean work tree.
+ *
+ * Unstages and keeps the other changes, which another process may have made during the release.
+ */
+async function revertVersioningChanges(ctx: Context, project: Project) {
   // Runs even after Ctrl+C, which aborts the context signal.
   const cleanup = { ...ctx, signal: undefined }
   try {
-    await readCommand(cleanup, "git", ["reset", "--quiet", "--hard", "HEAD"])
-    await readCommand(cleanup, "git", ["clean", "--quiet", "--force", "-d"])
-    logDetail(ctx, "Restored the working tree.")
+    const tree = await stageWorkTree(cleanup)
+    const changes = (await listTreeChanges(cleanup, "HEAD", tree)).filter(change =>
+      isVersioningChange(project, change),
+    )
+    await readCommand(cleanup, "git", ["reset", "--quiet"])
+    // Paths are file names, not patterns.
+    const git = (...args: string[]) => readCommand(cleanup, "git", ["--literal-pathspecs", ...args])
+    const added = changes.filter(({ status }) => status === "A").map(({ path }) => path)
+    const changed = changes.filter(({ status }) => status !== "A").map(({ path }) => path)
+    if (changed.length > 0) {
+      await git("checkout", "HEAD", "--", ...changed)
+    }
+    if (added.length > 0) {
+      await git("clean", "--quiet", "--force", "--", ...added)
+    }
+    logDetail(ctx, "Reverted versioning changes.")
   } catch (error) {
-    ctx.log(`Could not restore the working tree: ${(error as Error).message}`)
+    ctx.log(`Could not revert versioning changes: ${(error as Error).message}`)
   }
 }
 
@@ -1267,12 +1329,7 @@ async function resumeOnGitHub(
   if (localPublications) {
     const checksStartedAt = Date.now()
     if (workspace.project.hasReleaseCheck) {
-      try {
-        await runReleaseCheck(ctx, workspace)
-      } catch (error) {
-        await restoreWorkTree(ctx)
-        throw error
-      }
+      await runReleaseCheck(ctx, workspace)
     }
     await awaitUserBeforePublishing(ctx, localPublications, checksStartedAt)
   }
@@ -1659,12 +1716,7 @@ async function finishRelease(
     if (unpublished.length > 0) {
       const checksStartedAt = Date.now()
       if (resumed && project.hasReleaseCheck) {
-        try {
-          await runReleaseCheck(ctx, workspace)
-        } catch (error) {
-          await restoreWorkTree(ctx)
-          throw error
-        }
+        await runReleaseCheck(ctx, workspace)
       }
       await assertPublishable(ctx, workspace, expectedPublication, ctx.cwd)
       if (resumed) {
