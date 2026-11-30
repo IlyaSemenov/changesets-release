@@ -1,5 +1,13 @@
 # changesets-release
 
+## 2.4.1
+
+### Patch Changes
+
+- 8b11300: Keep changes that another process, such as a coding agent, makes to unrelated files during a release out of the release commit, and preserve them when the release fails.
+- ae25869: Make the release confirmation easier to read.
+- 363f92d: Ask the confirmation again after an answer other than yes or no, such as a typo, instead of cancelling the release.
+
 ## 2.4.0
 
 ### Minor Changes
