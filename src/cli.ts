@@ -5,6 +5,7 @@ import { parseArgs, styleText } from "node:util"
 
 import { version } from "../package.json"
 
+import { parseConfirmation } from "./confirmation"
 import { type Context, ReleaseError } from "./context"
 import { publishFromWorkflow, type PublishMode, release } from "./release"
 
@@ -122,10 +123,19 @@ async function main() {
   })
 }
 
-/** Asks a yes/no question in the terminal; Ctrl+C answers no. */
+/** Asks a yes/no question in the terminal until the answer is yes or no; Ctrl+C answers no. */
 async function askConfirmation(question: string, interrupt: () => void) {
-  const answer = await readAnswer(`\n${styleText("bold", question)} [y/N] `, interrupt)
-  return answer !== null && /^y(es)?$/i.test(answer.trim())
+  for (;;) {
+    const answer = await readAnswer(`\n${styleText("bold", question)} [y/N] `, interrupt)
+    if (answer === null) {
+      return false
+    }
+    const confirmed = parseConfirmation(answer)
+    if (confirmed !== undefined) {
+      return confirmed
+    }
+    console.log("Answer y or n.")
+  }
 }
 
 /** Rings the terminal bell and waits for Enter, resolving to false on Ctrl+C. */
