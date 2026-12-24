@@ -4,5 +4,7 @@ lockfile = true
 [tools]
 bun = "1.5.0"
 lefthook = "latest"
+# Tests run fixture projects with Node.js and npm, and the publishing workflow publishes with this npm.
+node = "26"
 # Tests run fixture projects with pnpm.
 pnpm = "12.30.1"

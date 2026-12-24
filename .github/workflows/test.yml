@@ -26,12 +26,6 @@ jobs:
         with:
           version: 2026.12.16
 
-      # Tests run fixture projects with Node.js and npm.
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-
       - name: Install deps
         run: bun install --frozen-lockfile
 
