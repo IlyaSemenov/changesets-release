@@ -47,6 +47,7 @@ In GitHub mode, the local CLI pushes the release commit and dispatches the workf
 - Never let the workflow check out the `commit` input: its install step runs code of the checkout while the job can publish, and commits of forks are reachable by hash. The workflow runs at `GITHUB_SHA`, finishes only the release of the newest release commit on the remote base branch, and publishes only when `GITHUB_SHA` is that commit, since npm provenance names `GITHUB_SHA`.
 - Add new inputs of the publishing workflow as optional, and pass them in `optionalInputs` of `dispatchWorkflow`, so that workflows copied from an older template keep working.
 - Never dispatch the workflow while a run of it is in progress, which must be checked again before each retry of the dispatch, and do not publish locally on `--resume` while one is in progress.
+- On `--resume`, follow a run in progress only when it is on the base branch and the release commit is the newest one there on the remote, since the success of another run does not prove that the release is finished; without such a run, stop while any run is in progress.
 
 ## Unfinished releases
 

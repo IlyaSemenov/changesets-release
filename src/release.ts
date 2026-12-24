@@ -73,6 +73,7 @@ import {
   getGitHubReleaseState,
   type GitHubReleaseState,
   resolveGitHubRepo,
+  type WorkflowRun,
 } from "./github"
 import { findCommitMainPackage, findWorkTreeMainPackage, getLatestMark } from "./latest"
 import {
@@ -116,10 +117,11 @@ import {
 import {
   assertPublishWorkflowActive,
   dispatchPublication,
-  findActivePublishRun,
   getPublishWorkflowPublisher,
   getPublishWorkflowUrl,
   hasPublishWorkflow,
+  isRunOnBranch,
+  listActivePublishRuns,
   publishWorkflowFile,
   publishWorkflowPath,
   watchPublishRun,
@@ -1278,9 +1280,9 @@ async function resumeRelease(ctx: Context, workspace: Workspace, options: Releas
 }
 
 /**
- * Finishes an incomplete release with the publishing workflow: follows a run that is already in progress, or pushes the release commit when needed, publishes the first versions of packages that are not on npm yet from this machine, and dispatches a new run.
+ * Finishes an incomplete release with the publishing workflow: follows a run in progress on the base branch when this is its newest release, or pushes the release commit when needed, publishes the first versions of packages that are not on npm yet from this machine, and dispatches a new run.
  *
- * Never dispatches while a run is in progress, since it may be publishing this release.
+ * Without such a run, fails while any run is in progress: never dispatches then, since it may be publishing this release.
  */
 async function resumeOnGitHub(
   ctx: Context,
@@ -1288,14 +1290,23 @@ async function resumeOnGitHub(
   state: ReleaseState,
   options: ReleaseOptions,
 ) {
-  const active = await findActivePublishRun(ctx, workspace.repo)
-  if (active) {
-    ctx.log(`\nThe publishing workflow is already running: ${active.url}`)
-    if (!options.dryRun) {
-      await watchPublishRun(ctx, workspace.repo, active)
+  const activeRuns = await listActivePublishRuns(ctx, workspace.repo)
+  // A run on another branch uses the workflow file of its branch, so its success proves nothing.
+  const baseRun = activeRuns.find(run => isRunOnBranch(run, workspace.upstream.mergeRef))
+  if (baseRun) {
+    // A run on the base branch finishes only its newest release commit, which is another one when this commit is not pushed or others have released since.
+    // Fetched again, since the run may belong to a release pushed after the first fetch.
+    await fetchRemote(ctx, workspace.upstream.remote)
+    const newest = await findRelease(ctx, workspace.upstream.trackingRef)
+    if (newest?.commit === state.commit) {
+      ctx.log(`\nThe publishing workflow is already running: ${baseRun.url}`)
+      if (!options.dryRun) {
+        await watchPublishRun(ctx, workspace.repo, baseRun)
+      }
+      return
     }
-    return
   }
+  assertNoRuns(activeRuns)
   const unpublished = state.packages.filter(entry => !entry.published)
   // The workflow publishes the release commit, so its files decide.
   const localPublications = await assertPublisherAccess(ctx, workspace, unpublished, path =>
@@ -1593,7 +1604,11 @@ async function assertNoActivePublishRun(ctx: Context, workspace: Workspace) {
   if (!(await hasPublishWorkflow(getWorkTreeFiles(ctx.cwd).read))) {
     return
   }
-  const run = await findActivePublishRun(ctx, workspace.repo)
+  assertNoRuns(await listActivePublishRuns(ctx, workspace.repo))
+}
+
+/** Fails when the list of runs in progress is not empty, asking to wait for the newest one. */
+function assertNoRuns([run]: WorkflowRun[]) {
   if (run) {
     throw new ReleaseError(
       `The publishing workflow is running: ${run.url}\nWait for it to finish, then resume if the release is still incomplete.`,

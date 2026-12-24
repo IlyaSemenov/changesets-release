@@ -27,6 +27,14 @@ function listDispatchFields(fixture: Fixture) {
     .map(args => args.filter((_, index) => args[index - 1] === "-f"))
 }
 
+/** Counts requests for the list of runs of the publishing workflow. */
+function countRunListReads(fixture: Fixture) {
+  return fixture
+    .calls("gh")
+    .filter(([command, endpoint]) => command === "api" && endpoint?.includes("publish.yml/runs"))
+    .length
+}
+
 /** Adds a run of the publishing workflow that someone else dispatched on a branch; it succeeds after `pendingReads` reads. */
 function startForeignRun(
   fixture: Fixture,
@@ -1091,6 +1099,14 @@ describe("publishing workflow", () => {
 })
 
 describe("resuming a release published from GitHub Actions", () => {
+  /** Commits the release of 1.0.2 after the release of 1.0.1 at HEAD to a local branch `next`, leaving the current branch and the work tree as they are. */
+  function createNextRelease(fixture: Fixture) {
+    fixture.git("checkout", "--quiet", "-b", "next")
+    fixture.write("package.json", fixture.read("package.json").replace("1.0.1", "1.0.2"))
+    fixture.git("commit", "--quiet", "--all", "--message", `Release ${packageName}@1.0.2`)
+    fixture.git("checkout", "--quiet", "main")
+  }
+
   it("dispatches the workflow again after it failed", async () => {
     const fixture = createGitHubFixture()
     fixture.updateState(state => {
@@ -1223,6 +1239,106 @@ describe("resuming a release published from GitHub Actions", () => {
     expect(result.output).toContain("The publishing workflow is already running:")
     expect(result.questions).toEqual([])
     expect(fixture.state().gh.runs).toHaveLength(1)
+  })
+
+  it("follows the run on the base branch when the workflow also runs on another branch", async () => {
+    const fixture = createGitHubFixture()
+    await prepareRunning(fixture)
+    startForeignRun(fixture, { ref: "refs/heads/feature", pendingReads: 100 })
+
+    const result = await fixture.run(
+      { resume: true },
+      { abortOnLog: "Waiting for the publishing workflow" },
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.output).toMatch(
+      /The publishing workflow is already running: .*\/actions\/runs\/1$/m,
+    )
+  })
+
+  it("stops while the workflow is running only on another branch", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.runOutcome = { pendingReads: 0, conclusion: "failure" }
+    })
+    await fixture.run()
+    startForeignRun(fixture, { ref: "refs/heads/feature", pendingReads: 1 })
+    const reads = countRunListReads(fixture)
+
+    const result = await fixture.run({ resume: true })
+    expect(result.error?.message).toContain("The publishing workflow is running:")
+    expect(result.questions).toEqual([])
+    expect(countRunListReads(fixture)).toBe(reads + 1)
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("stops in a dry run for a run on another branch even when the work tree has an empty workflow file", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.runOutcome = { pendingReads: 0, conclusion: "failure" }
+    })
+    await fixture.run()
+    startForeignRun(fixture, { ref: "refs/heads/feature", pendingReads: 1 })
+    fixture.write(".github/workflows/publish.yml", "")
+
+    const result = await fixture.run({ resume: true, dryRun: true })
+    expect(result.error?.message).toContain("The publishing workflow is running:")
+  })
+
+  it("stops while the workflow is running for a newer release on the base branch", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.runOutcome = { pendingReads: 0, conclusion: "failure" }
+    })
+    await fixture.run()
+    // Someone else releases the next version while the local branch still points to the previous release.
+    createNextRelease(fixture)
+    fixture.git("push", "--quiet", "origin", "next:main")
+    startForeignRun(fixture, { ref: "refs/heads/main", pendingReads: 1 })
+
+    const result = await fixture.run({ resume: true })
+    expect(result.error?.message).toContain("The publishing workflow is running:")
+    expect(result.questions).toEqual([])
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("stops when a newer release is pushed and its workflow starts after the initial fetch", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.runOutcome = { pendingReads: 0, conclusion: "failure" }
+    })
+    await fixture.run()
+    createNextRelease(fixture)
+
+    const result = await fixture.run(
+      { resume: true },
+      {
+        onLog: line => {
+          // Printed after the remote branch is fetched and before the release is inspected.
+          if (line.includes("main tracks origin")) {
+            fixture.remoteGit("fetch", "--quiet", fixture.dir, "next:main")
+            startForeignRun(fixture, { ref: "refs/heads/main", pendingReads: 1 })
+          }
+        },
+      },
+    )
+    expect(result.error?.message).toContain("The publishing workflow is running:")
+    expect(result.questions).toEqual([])
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("stops while the workflow is running and the release commit is not pushed", async () => {
+    const fixture = createGitHubFixture()
+    fixture.rejectPushes("refs/heads/*")
+    await fixture.run()
+    fixture.rejectPushes(null)
+    startForeignRun(fixture, { ref: "refs/heads/main", pendingReads: 1 })
+
+    const result = await fixture.run({ resume: true })
+    expect(result.error?.message).toContain("The publishing workflow is running:")
+    expect(result.questions).toEqual([])
+    expect(fixture.remoteGit("log", "-1", "--format=%s", "main")).toBe("Initial commit")
+    expect(listDispatchFields(fixture)).toEqual([])
   })
 
   it("does not publish locally while the workflow is running", async () => {

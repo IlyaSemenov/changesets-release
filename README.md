@@ -399,7 +399,8 @@ After you confirm, it performs only the remaining steps, without bumping version
 Combine it with `--dry-run` to see the state without changing anything.
 
 With the publishing workflow, `--resume` pushes the release commit if needed, publishes the first versions of new packages from your machine, and starts the workflow, which skips what is done.
-When the workflow is already running, `--resume` waits for that run instead.
+When the workflow is already running on the base branch and this is the newest release there, `--resume` waits for that run instead.
+Otherwise, when any run of the workflow is in progress, `--resume` stops with a link to it; resume again after that run finishes.
 You can also re-run a failed workflow run on GitHub.
 When the base branch has moved past the release commit before all its versions are on npm, a new run would publish them with provenance of another commit, so `--resume` does not start one.
 Re-run the failed workflow run on GitHub instead, which runs at the release commit again.

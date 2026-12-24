@@ -74,10 +74,15 @@ export async function assertPublishWorkflowActive(ctx: Context, repo: string) {
   }
 }
 
-/** Returns the newest run of the publishing workflow that has not completed, or null when none is running or queued. */
-export async function findActivePublishRun(ctx: Context, repo: string) {
+/** Lists the runs of the publishing workflow on any branch that have not completed, newest first. */
+export async function listActivePublishRuns(ctx: Context, repo: string) {
   const runs = await listWorkflowRuns(ctx, repo, publishWorkflowFile)
-  return runs.find(run => run.status !== "completed") ?? null
+  return runs.filter(run => run.status !== "completed")
+}
+
+/** Checks whether a run was started on a branch, given by its full name, such as `refs/heads/main`. */
+export function isRunOnBranch(run: WorkflowRun, branchRef: string) {
+  return `refs/heads/${run.branch}` === branchRef
 }
 
 /**
@@ -153,9 +158,7 @@ async function findDispatchedRun(
 ) {
   for (let attempt = 1; ; attempt++) {
     const runs = await listWorkflowRuns(ctx, repo, publishWorkflowFile)
-    const run = runs.find(
-      entry => !previous.has(entry.id) && `refs/heads/${entry.branch}` === branchRef,
-    )
+    const run = runs.find(entry => !previous.has(entry.id) && isRunOnBranch(entry, branchRef))
     if (run) {
       return run
     }
