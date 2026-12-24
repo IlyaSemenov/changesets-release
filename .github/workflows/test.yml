@@ -2,7 +2,8 @@ name: Test
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+  pull_request:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
