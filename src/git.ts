@@ -1,5 +1,13 @@
-import { type Context, ReleaseError } from "./context"
-import { captureCommand, readCommand, runCommand } from "./exec"
+import { type Context, logDetail, ReleaseError } from "./context"
+import {
+  captureCommand,
+  type CommandResult,
+  describeFailure,
+  readCommand,
+  runCommand,
+  runCommandWithStatus,
+} from "./exec"
+import { retryCommand } from "./retry"
 
 /** Branch tracking configuration of the current branch. */
 export interface Upstream {
@@ -76,7 +84,7 @@ export function getRemoteUrl(ctx: Context, remote: string) {
  * Tags are not fetched, so diverging local and remote tags cannot fail the fetch; they are compared with `getRemoteTagCommits`.
  */
 export function fetchRemote(ctx: Context, remote: string) {
-  return readCommand(ctx, "git", ["fetch", "--quiet", "--no-tags", remote])
+  return readRemote(ctx, ["fetch", "--quiet", "--no-tags", remote])
 }
 
 /** Resolves a revision to a commit hash, or returns null when it does not exist. */
@@ -179,7 +187,7 @@ export async function getRemoteTagCommits(ctx: Context, remote: string, tags: st
   }
   // The peeled ref of an annotated tag is listed only when requested explicitly.
   const refs = tags.flatMap(tag => [`refs/tags/${tag}`, `refs/tags/${tag}^{}`])
-  const output = await readCommand(ctx, "git", ["ls-remote", "--tags", remote, ...refs])
+  const output = await readRemote(ctx, ["ls-remote", "--tags", remote, ...refs])
   const hashes = new Map<string, string>()
   for (const line of output.split("\n")) {
     const [hash, name] = line.split("\t")
@@ -242,17 +250,96 @@ export function createTag(ctx: Context, tag: string, commit: string) {
 
 /** Pushes a commit to a remote branch without forcing. */
 export function pushCommit(ctx: Context, upstream: Upstream, commit: string) {
-  return runCommand(ctx, "git", ["push", upstream.remote, `${commit}:${upstream.mergeRef}`])
+  return push(ctx, [upstream.remote, `${commit}:${upstream.mergeRef}`])
 }
 
 /** Pushes tags to a remote without forcing, all or none. */
 export function pushTags(ctx: Context, remote: string, tags: string[]) {
-  return runCommand(ctx, "git", [
-    "push",
-    "--atomic",
-    remote,
-    ...tags.map(tag => `refs/tags/${tag}:refs/tags/${tag}`),
-  ])
+  return push(ctx, ["--atomic", remote, ...tags.map(tag => `refs/tags/${tag}:refs/tags/${tag}`)])
+}
+
+/**
+ * Runs `git push` with arguments, and again when it could not reach the remote, unless the remote already has every pushed ref.
+ *
+ * The arguments must not force the push, so that a repeated push cannot overwrite what others have pushed meanwhile.
+ */
+async function push(ctx: Context, args: string[]) {
+  const pushArgs = ["push", ...args]
+  let lastArgs = pushArgs
+  // Git exits with 1 when the remote or a hook rejects the push.
+  // A connection that drops during an HTTP upload also gives 1, so it is not retried.
+  const result = await retryCommand(ctx, "`git push`", isTemporaryGitFailure, async attempt => {
+    if (attempt > 1) {
+      // The failed push may have shared the terminal, which hides why it failed, and may have reached the remote.
+      // A captured dry run connects with the same access, so it shows a refusal and whether the remote is up to date, without running the pre-push hook.
+      lastArgs = ["push", "--dry-run", "--no-verify", "--porcelain", ...args]
+      const check = await captureRemoteCommand(ctx, lastArgs)
+      if (check.code !== 0) {
+        return check
+      }
+      if (isPushUpToDate(check.stdout)) {
+        logDetail(ctx, "The remote is already up to date.")
+        return check
+      }
+    }
+    lastArgs = pushArgs
+    return runCommandWithStatus(ctx, "git", pushArgs)
+  })
+  if (result.code !== 0) {
+    throw new ReleaseError(describeFailure("git", lastArgs, result))
+  }
+}
+
+/** Checks whether the output of a successful `git push --porcelain` reports that the remote already has every pushed ref. */
+function isPushUpToDate(output: string) {
+  // The line of a ref is "<flag>\t<from>:<to>\t<summary>", with the flag `=` for an up-to-date ref.
+  const flags = output.split("\n").flatMap(line => /^(.)\t/.exec(line)?.[1] ?? [])
+  return flags.length > 0 && flags.every(flag => flag === "=")
+}
+
+/**
+ * Runs a Git command that contacts a remote without changing it, and returns its standard output without trailing whitespace.
+ *
+ * Retries temporary failures, and fails with the error output of the last attempt.
+ */
+async function readRemote(ctx: Context, args: string[]) {
+  const result = await retryCommand(ctx, `\`git ${args[0]}\``, isTemporaryGitFailure, () =>
+    captureRemoteCommand(ctx, args),
+  )
+  if (result.code !== 0) {
+    throw new ReleaseError(describeFailure("git", args, result))
+  }
+  return result.stdout.trimEnd()
+}
+
+/** Runs a Git command that contacts a remote, and captures its output with untranslated messages, which `isTemporaryGitFailure` recognizes. */
+function captureRemoteCommand(ctx: Context, args: string[]) {
+  return captureCommand(ctx, "git", args, { env: { LC_ALL: "C" } })
+}
+
+/** Messages of Git, SSH, and Git hosts about a remote that refuses access or does not exist, or that Git does not trust. */
+const refusalPatterns = [
+  /Authentication failed/i,
+  /could not read (Username|Password)/i,
+  /unable to get password from user/i,
+  /credential helper .*told us to quit/i,
+  /Permission denied/i,
+  /Host key verification failed/i,
+  // The space keeps a repository URL with this word from matching.
+  /certificate /i,
+  /repository .*not found/i,
+  /does not appear to be a git repository/i,
+  // Too many requests (429) is temporary.
+  /The requested URL returned error: 4(?!29)\d\d/,
+]
+
+/**
+ * Checks whether a failed Git command that contacts a remote may succeed when run again: any fatal error, with exit code 128, that is not a recognized refusal.
+ *
+ * Unrecognized errors count as temporary because the message of a network failure depends on the system and its TLS library, and is missing when the command shared the terminal.
+ */
+export function isTemporaryGitFailure({ code, stderr }: CommandResult) {
+  return code === 128 && !refusalPatterns.some(pattern => pattern.test(stderr))
 }
 
 async function readConfig(ctx: Context, key: string) {

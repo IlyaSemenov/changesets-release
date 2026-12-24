@@ -3,7 +3,15 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 
 import type { FakeState } from "./fake-tool/state"
-import { changeset, createFixture, expectReleased, type Fixture, packageName } from "./fixture"
+import {
+  changeset,
+  createFixture,
+  expectPackageReleased,
+  expectReleased,
+  type Fixture,
+  gitConnectionError,
+  packageName,
+} from "./fixture"
 
 describe("release", () => {
   it("releases a patch version", async () => {
@@ -379,8 +387,8 @@ describe("CI checks", () => {
     expect(result.error?.message).toMatch(
       new RegExp(`^Cannot read CI checks on ${short}\\.\n.*connection reset by peer`, "s"),
     )
-    // Four successful requests, then three attempts of the failing one.
-    expect(fixture.state().gh.apiFailures[0]!.requests).toBe(7)
+    // Four successful requests, then five attempts of the failing one.
+    expect(fixture.state().gh.apiFailures[0]!.requests).toBe(9)
     expect(result.questions).toEqual([`Release ${packageName}@1.0.1?`])
     expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("")
     expect(fixture.state().npm.publishes).toEqual([])
@@ -662,6 +670,32 @@ describe("checks after the confirmation", () => {
     expect(fixture.state().npm.publishes).toEqual([])
   })
 
+  it("does not commit when the working tree changes while git fetch is retried", async () => {
+    const fixture = createFixture()
+    const head = fixture.git("rev-parse", "HEAD")
+    const result = await fixture.run(
+      {},
+      {
+        waitForUser: () => {
+          fixture.failGit("fetch", { count: 1 })
+          return true
+        },
+        onLog: line => {
+          if (line.startsWith("Retrying `git fetch`")) {
+            fixture.write("edited.txt", "")
+            fixture.git("add", "edited.txt")
+          }
+        },
+      },
+    )
+    expect(result.error?.message).toContain(
+      "The working tree changed after the confirmation:\n  - edited.txt",
+    )
+    expect(fixture.git("rev-parse", "HEAD")).toBe(head)
+    expect(fixture.read("edited.txt")).toBe("")
+    expect(fixture.state().npm.publishes).toEqual([])
+  })
+
   it("does not commit when the remote branch moves after the confirmation", async () => {
     const fixture = createFixture()
     const head = fixture.git("rev-parse", "HEAD")
@@ -686,6 +720,110 @@ describe("checks after the confirmation", () => {
     expect(fixture.git("rev-parse", "HEAD")).toBe(head)
     expect(fixture.git("status", "--porcelain", "--untracked-files=all")).toBe("")
     expect(fixture.state().npm.publishes).toEqual([])
+  })
+})
+
+describe("Git connection failures", () => {
+  it.each(["fetch", "ls-remote"] as const)("retries git %s", async command => {
+    const fixture = createFixture()
+    fixture.failGit(command, { count: 2 })
+    const result = await fixture.run()
+    expect(result.error).toBeUndefined()
+    expect(result.output.split(`Retrying \`git ${command}\`: ${gitConnectionError}`)).toHaveLength(
+      3,
+    )
+    expectReleased(fixture, "1.0.1")
+  })
+
+  it("retries git push", async () => {
+    const fixture = createFixture()
+    fixture.failGit("push", { count: 1 })
+    const result = await fixture.run()
+    expect(result.error).toBeUndefined()
+    expect(result.output).toContain("Retrying `git push`")
+    expectReleased(fixture, "1.0.1")
+  })
+
+  it("does not repeat a push that the remote accepted before the connection dropped", async () => {
+    const fixture = createFixture()
+    fixture.installHook("pre-push", "echo run >> .git/pre-push-runs")
+    fixture.failGit("push", { count: 1, applied: true })
+    let remoteSubject: string | undefined
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          if (line.startsWith("Retrying `git push`")) {
+            remoteSubject = fixture.remoteGit("log", "-1", "--format=%s", "main")
+          }
+        },
+      },
+    )
+    expect(result.error).toBeUndefined()
+    expect(remoteSubject).toBe(`Release ${packageName}@1.0.1`)
+    expect(result.output).toContain("The remote is already up to date.")
+    // One push of the release commit and one of the tag.
+    expect(fixture.read(".git/pre-push-runs")).toBe("run\nrun\n")
+    expectReleased(fixture, "1.0.1")
+  })
+
+  it("does not repeat a push of several tags that the remote accepted", async () => {
+    const fixture = createFixture({ monorepo: true })
+    fixture.installHook("pre-push", "echo run >> .git/pre-push-runs")
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          if (line.includes("Pushing tags")) {
+            fixture.failGit("push", { count: 1, applied: true })
+          }
+        },
+      },
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.output).toContain("The remote is already up to date.")
+    // One push of the release commit and one of the tags.
+    expect(fixture.read(".git/pre-push-runs")).toBe("run\nrun\n")
+    expectPackageReleased(fixture, "packages/alpha", "1.1.0")
+    expectPackageReleased(fixture, "packages/beta", "1.0.1")
+  })
+
+  it("repeats a push of several tags when the remote has only some of them", async () => {
+    const fixture = createFixture({ monorepo: true })
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          if (line.includes("Pushing tags")) {
+            fixture.failGit("push", { count: 1 })
+          } else if (line.startsWith("Retrying `git push`")) {
+            // Another process pushes one of the tags between the attempts.
+            fixture.remoteGit(
+              "fetch",
+              "--quiet",
+              "--no-tags",
+              fixture.dir,
+              "refs/tags/alpha@1.1.0:refs/tags/alpha@1.1.0",
+            )
+          }
+        },
+      },
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.output).toContain("Retrying `git push`")
+    expect(result.output).not.toContain("The remote is already up to date.")
+    expectPackageReleased(fixture, "packages/alpha", "1.1.0")
+    expectPackageReleased(fixture, "packages/beta", "1.0.1")
+  })
+
+  it("restores the working tree when the connection stays down before the release commit", async () => {
+    const fixture = createFixture()
+    fixture.failGit("ls-remote", { count: 100 })
+    const result = await fixture.run()
+    expect(result.error?.message).toMatch(/^`git ls-remote .*` failed with exit code 128\.\n/)
+    expect(result.error?.message).toContain(gitConnectionError)
+    expect(result.questions).toEqual([])
+    expect(fixture.git("status", "--porcelain")).toBe("")
   })
 })
 

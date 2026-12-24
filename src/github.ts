@@ -1,5 +1,6 @@
-import { type Context, delay, logDetail, logWarning, ReleaseError } from "./context"
+import { type Context, logWarning, ReleaseError } from "./context"
 import { captureCommand, type CommandResult, describeFailure, runCommand } from "./exec"
+import { retryCommand } from "./retry"
 
 /** Arguments that select github.com, the only supported GitHub host, even when gh defaults to an Enterprise host. */
 const githubHostArgs = ["--hostname", "github.com"]
@@ -355,27 +356,16 @@ async function readJsonLines<T>(
     .map(line => JSON.parse(line) as T)
 }
 
-/** Maximum number of attempts for a GitHub read. */
-const readAttempts = 3
-
-/** Longest pause between attempts of a GitHub read, in milliseconds. */
-const readRetryInterval = 3_000
-
 /**
  * Runs a gh command that only reads from GitHub, and captures its output.
  *
  * Retries temporary failures and returns the result of the last attempt.
  * Commands that change something must not use it: a dropped connection does not prove that GitHub did not apply the change.
  */
-async function captureGitHubRead(ctx: Context, args: string[]): Promise<CommandResult> {
-  for (let attempt = 1; ; attempt++) {
-    const result = await captureCommand(ctx, "gh", args)
-    if (attempt >= readAttempts || !isTemporaryGitHubFailure(result)) {
-      return result
-    }
-    logDetail(ctx, `Retrying a GitHub request: ${result.stderr.trim().split("\n")[0]}`)
-    await delay(ctx, Math.min(ctx.pollInterval, readRetryInterval))
-  }
+function captureGitHubRead(ctx: Context, args: string[]): Promise<CommandResult> {
+  return retryCommand(ctx, "a GitHub request", isTemporaryGitHubFailure, () =>
+    captureCommand(ctx, "gh", args),
+  )
 }
 
 /**

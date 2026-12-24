@@ -6,6 +6,7 @@ import {
   createJsonEditCommand,
   expectReleased,
   type Fixture,
+  gitConnectionError,
   packageName,
 } from "./fixture"
 
@@ -14,13 +15,14 @@ function countPublishAttempts(fixture: Fixture) {
   return fixture.calls("npm").filter(([command]) => command === "publish").length
 }
 
-/** Runs a release that fails after the release commit and checks that it points to `--resume`. */
+/** Runs a release that fails after the release commit, checks that it points to `--resume`, and returns its result. */
 async function runInterrupted(fixture: Fixture, message: string) {
   const result = await fixture.run()
   expect(result.error?.message).toContain(message)
   expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
   expect(fixture.git("log", "-1", "--format=%s")).toBe("Release fixture-package@1.0.1")
   expect(fixture.git("status", "--porcelain")).toBe("")
+  return result
 }
 
 /** Resumes a release, answering yes, and checks that it completes. */
@@ -46,6 +48,28 @@ describe("failure after the release commit", () => {
 
     fixture.rejectPushes(null)
     await resume(fixture)
+  })
+
+  it("resumes when the connection stays down while pushing the release commit", async () => {
+    const fixture = createFixture()
+    fixture.failGit("push", { count: 5 })
+    const result = await runInterrupted(fixture, gitConnectionError)
+    // Five attempts: one push followed by four failed dry runs.
+    expect(result.output.split("Retrying `git push`")).toHaveLength(5)
+    expect(result.error?.message).toMatch(/^`git push --dry-run .*` failed with exit code 128\.\n/)
+    expect(countPublishAttempts(fixture)).toBe(0)
+
+    await resume(fixture)
+  })
+
+  it("does not keep retrying a push that the remote refuses to authenticate", async () => {
+    const fixture = createFixture()
+    const error = "fatal: Authentication failed for https://github.com/owner/fixture.git/"
+    fixture.failGit("push", { count: 100, error, hidden: true })
+    const result = await fixture.run()
+    expect(result.error?.message).toContain(error)
+    // The release cannot read why the push failed, and the dry run before the next push tells it.
+    expect(result.output.split("Retrying `git push`")).toHaveLength(2)
   })
 
   it("checks npm permissions again on resume", async () => {

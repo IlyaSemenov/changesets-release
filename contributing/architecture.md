@@ -57,7 +57,11 @@ In GitHub mode, the local CLI pushes the release commit and dispatches the workf
 ## External commands
 
 - Run subprocesses that ask for input or take long, such as `changeset publish` and `release:check`, through `runCommand`, which shares the terminal in the CLI.
+- Retry temporary failures of commands that contact a remote service through `retryCommand`, and only when repeating the command after it has taken effect changes nothing.
+- Contact the Git remote only through the functions of `src/git.ts`, which retry `git fetch`, `git ls-remote`, and `git push`; never force a push, so that repeating it is safe.
+- Before retrying a failed push, capture the output of `git push --dry-run --no-verify --porcelain` to detect access errors and check whether all refs are up to date. Skip the push when they are, so that the `pre-push` hook does not run again.
 - Read GitHub through `captureGitHubRead`, which retries temporary failures; never retry a gh command that changes something, since a dropped connection does not prove that GitHub did not apply it.
+- Do not retry `changeset publish`: npm may report a version that it has accepted as missing.
 
 ## Behavior of external tools
 
@@ -90,5 +94,6 @@ The design relies on this behavior of the tools and services that a release uses
 ### Git and GitHub
 
 - `git ls-remote` lists the peeled `^{}` ref of an annotated tag only when it is requested explicitly.
+- Git exits with 128 when it cannot connect to the remote or the remote refuses access; `git push` exits with 1 when the remote or a hook rejects it, and also when the connection drops during an HTTP upload.
 - A `workflow_dispatch` run uses the workflow file and `GITHUB_SHA` of the dispatched branch tip; re-running a run keeps its `GITHUB_SHA`.
 - `gh api --jq` prints string results without JSON quotes; select objects to parse the output as JSON.

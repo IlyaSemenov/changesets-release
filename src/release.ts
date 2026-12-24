@@ -1110,16 +1110,17 @@ async function assertUnchangedSinceConfirmation(
   workspace: Workspace,
   confirmedTree: string,
 ) {
+  await fetchRemote(ctx, workspace.upstream.remote)
+  const syncProblem = await describeSyncProblem(ctx, workspace)
+  if (syncProblem) {
+    throw new ReleaseError(syncProblem)
+  }
+  // Checked last, right before the commit: fetching can take long when the connection fails, and another process may change files meanwhile.
   const tree = await stageWorkTree(ctx)
   if (tree !== confirmedTree) {
     throw new ReleaseError(
       `The working tree changed after the confirmation:\n${formatList((await listTreeChanges(ctx, confirmedTree, tree)).map(({ path }) => path))}\nRelease again without changing files during the release.`,
     )
-  }
-  await fetchRemote(ctx, workspace.upstream.remote)
-  const syncProblem = await describeSyncProblem(ctx, workspace)
-  if (syncProblem) {
-    throw new ReleaseError(syncProblem)
   }
 }
 

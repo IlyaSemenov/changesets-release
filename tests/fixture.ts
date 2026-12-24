@@ -111,6 +111,15 @@ export interface Fixture {
   /** Makes the remote reject pushes of refs matching a shell pattern, or accept everything again with null. */
   rejectPushes: (pattern: string | null) => void
   /**
+   * Makes the next `count` runs of a Git command that contacts the remote, such as `push`, fail with exit code 128 and an error, by default as when the connection drops.
+   * With `applied`, the command still takes effect on the remote, as when only its response is lost.
+   * With `hidden`, only a dry run prints the error, since the release cannot read the output of a push that shares the terminal.
+   */
+  failGit: (
+    command: "fetch" | "ls-remote" | "push",
+    failure: { count: number; error?: string; applied?: boolean; hidden?: boolean },
+  ) => void
+  /**
    * Runs the publishing workflow in a new clone of the remote, as GitHub Actions does.
    * By default, runs the last dispatched run again: at the commit it was dispatched at, for its release commit.
    * With `commit`, runs at the tip of main for that release commit, as a new dispatch does; `sha` sets the workflow run's commit.
@@ -122,6 +131,10 @@ export interface Fixture {
     env?: NodeJS.ProcessEnv
   }) => Promise<RunResult>
 }
+
+/** Error output of Git when the connection to the remote drops. */
+export const gitConnectionError =
+  "fatal: unable to access https://github.com/owner/fixture.git/: LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443"
 
 /** GitHub repository of the fixtures. */
 export const githubRepo = "owner/fixture"
@@ -457,6 +470,31 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
         pattern === null
           ? "#!/bin/sh\nexit 0\n"
           : `#!/bin/sh\nwhile read old new ref; do\n  case "$ref" in ${pattern}) echo "rejected $ref" >&2; exit 1;; esac\ndone\n`,
+        { mode: 0o755 },
+      )
+    },
+    failGit(command, { count, error = gitConnectionError, applied = false, hidden = false }) {
+      const counter = join(stateDir, "git-failures")
+      writeFileSync(counter, `${count}\n`)
+      const realGit = Bun.which("git")!
+      // Replaces the link to Git; writing through it would change the real one.
+      rmSync(join(binDir, "git"))
+      writeFileSync(
+        join(binDir, "git"),
+        [
+          "#!/bin/sh",
+          `if [ "$1" = ${command} ]; then`,
+          `  read -r count < '${counter}'`,
+          '  if [ "$count" -gt 0 ]; then',
+          `    echo $((count - 1)) > '${counter}'`,
+          ...(applied ? [`    '${realGit}' "$@" || exit`] : []),
+          `    ${hidden ? '[ "$2" = --dry-run ] && ' : ""}echo '${error}' >&2`,
+          "    exit 128",
+          "  fi",
+          "fi",
+          `exec '${realGit}' "$@"`,
+          "",
+        ].join("\n"),
         { mode: 0o755 },
       )
     },
