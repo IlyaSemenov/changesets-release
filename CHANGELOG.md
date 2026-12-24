@@ -1,5 +1,13 @@
 # changesets-release
 
+## 2.4.2
+
+### Patch Changes
+
+- 3764a21: Fix releases failing on intermittent errors when connecting to the Git remote or reading from GitHub.
+- 551857c: Fix releases failing on intermittent connection errors while starting the publishing workflow or after GitHub creates a GitHub Release.
+- 6366de4: Fix `--resume` reporting success after waiting for a publishing workflow run that could not finish the release, such as a run on another branch or for a newer release.
+
 ## 2.4.1
 
 ### Patch Changes
