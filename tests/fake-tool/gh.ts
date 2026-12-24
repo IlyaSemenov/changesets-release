@@ -156,7 +156,7 @@ function createRelease({ args, state, stateDir }: FakeCall) {
   if (option("--repo") !== state.gh.repo) {
     fail(`unexpected repository ${option("--repo")}`)
   }
-  if (state.gh.createFailure) {
+  if (state.gh.createFailure === "before-creation") {
     fail("HTTP 502: Bad Gateway")
   }
   const remoteTag = spawnSync(
@@ -187,6 +187,9 @@ function createRelease({ args, state, stateDir }: FakeCall) {
   })
   if (exists) {
     fail("a release with the same tag name already exists")
+  }
+  if (state.gh.createFailure === "after-creation") {
+    fail(`Post "https://api.github.com/repos/${state.gh.repo}/releases": EOF`)
   }
 }
 
@@ -234,6 +237,7 @@ function formatRun(state: FakeState, run: FakeState["gh"]["runs"][number]) {
     id: run.id,
     status: completed ? "completed" : "in_progress",
     conclusion: completed ? run.conclusion : null,
+    branch: run.ref.replace("refs/heads/", ""),
     url: `https://github.com/${state.gh.repo}/actions/runs/${run.id}`,
   }
 }
@@ -243,6 +247,13 @@ function dispatchWorkflow({ args, state, stateDir }: FakeCall) {
   const workflow = args[2]!
   if (option("--repo") !== state.gh.repo) {
     fail(`unexpected repository ${option("--repo")}`)
+  }
+  // The real command reads the workflow before it requests a run.
+  if (state.gh.dispatchReadFailures > 0) {
+    updateFakeState(stateDir, current => {
+      current.gh.dispatchReadFailures -= 1
+    })
+    fail(`Get "https://api.github.com/repos/${state.gh.repo}/actions/workflows/${workflow}": EOF`)
   }
   const workflowState =
     state.gh.workflows[workflow] ??
@@ -269,6 +280,10 @@ function dispatchWorkflow({ args, state, stateDir }: FakeCall) {
       `could not create workflow dispatch event: HTTP 422: Unexpected inputs provided: ${JSON.stringify(unexpected)}`,
     )
   }
+  const connectionError = `could not create workflow dispatch event: Post "https://api.github.com/repos/${state.gh.repo}/actions/workflows/1/dispatches": EOF`
+  if (state.gh.dispatchFailure === "before-dispatch") {
+    fail(connectionError)
+  }
   const sha = readRemote("rev-parse", option("--ref")).trim()
   updateFakeState(stateDir, current => {
     current.gh.runs.push({
@@ -280,4 +295,7 @@ function dispatchWorkflow({ args, state, stateDir }: FakeCall) {
       ...current.gh.runOutcome,
     })
   })
+  if (state.gh.dispatchFailure === "after-dispatch") {
+    fail(connectionError)
+  }
 }

@@ -15,6 +15,13 @@ function countPublishAttempts(fixture: Fixture) {
   return fixture.calls("npm").filter(([command]) => command === "publish").length
 }
 
+/** Counts `gh release create` commands. */
+function countReleaseCreateCalls(fixture: Fixture) {
+  return fixture
+    .calls("gh")
+    .filter(([group, command]) => group === "release" && command === "create").length
+}
+
 /** Runs a release that fails after the release commit, checks that it points to `--resume`, and returns its result. */
 async function runInterrupted(fixture: Fixture, message: string) {
   const result = await fixture.run()
@@ -148,17 +155,81 @@ describe("failure after the release commit", () => {
   it("resumes when creating the GitHub Release fails", async () => {
     const fixture = createFixture()
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     await runInterrupted(fixture, "HTTP 502")
     expect(fixture.remoteGit("tag")).toBe("v1.0.1")
 
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
     const result = await resume(fixture)
     expect(result.output).not.toContain("Pushing")
     expect(countPublishAttempts(fixture)).toBe(1)
+  })
+
+  it("finishes the release when GitHub creates the GitHub Release but the connection drops", async () => {
+    const fixture = createFixture()
+    fixture.updateState(state => {
+      state.gh.createFailure = "after-creation"
+    })
+    const result = await fixture.run()
+    expect(result.error).toBeUndefined()
+    expect(result.output).toContain("GitHub lists a published release for v1.0.1.")
+    expectReleased(fixture, "1.0.1")
+    expect(countReleaseCreateCalls(fixture)).toBe(1)
+  })
+
+  it("reports the failed creation of the GitHub Release when it cannot check the result", async () => {
+    const fixture = createFixture()
+    // The release queries GitHub Releases only to check the result.
+    fixture.updateState(state => {
+      state.gh.createFailure = "after-creation"
+      state.gh.apiFailures.push({ endpoint: "graphql", after: 0, count: 100, error: "no-access" })
+    })
+    const interrupted = await runInterrupted(fixture, "`gh release create v1.0.1")
+    expect(interrupted.output).toContain("Resource not accessible by personal access token")
+
+    fixture.updateState(state => {
+      state.gh.apiFailures = []
+    })
+    const result = await fixture.run({ resume: true })
+    expect(result.error).toBeUndefined()
+    expect(result.output).toContain("is completely released")
+    expectReleased(fixture, "1.0.1")
+    expect(countReleaseCreateCalls(fixture)).toBe(1)
+  })
+
+  it("reports a draft found after the creation of the GitHub Release failed", async () => {
+    const fixture = createFixture()
+    fixture.updateState(state => {
+      state.gh.createFailure = "before-creation"
+      state.gh.releases.push({
+        tag: "v1.0.1",
+        title: "v1.0.1",
+        notes: "",
+        prerelease: false,
+        draft: true,
+      })
+    })
+    const result = await runInterrupted(fixture, "HTTP 502")
+    expect(result.output).toContain("GitHub lists only a draft for v1.0.1.")
+  })
+
+  it("reports the failed creation of the GitHub Release on Ctrl+C while checking the result", async () => {
+    const fixture = createFixture()
+    // HEAD gets a passed CI check, so that the release does not wait for GitHub to create checks.
+    fixture.updateState(state => {
+      state.gh.checkRuns[fixture.git("rev-parse", "HEAD")] = [
+        { name: "test", conclusion: "success" },
+      ]
+      state.gh.createFailure = "after-creation"
+      state.gh.apiFailures.push({ endpoint: "graphql", after: 0, count: 100, error: "network" })
+    })
+    const result = await fixture.run({}, { abortOnLog: "Retrying a GitHub request" })
+    expect(result.output).toContain("Stopped checking the release.")
+    expect(result.error?.message).toContain("`gh release create v1.0.1")
+    expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
   })
 
   describe("resume after later commits", () => {
@@ -201,7 +272,7 @@ describe("failure after the release commit", () => {
   it("creates a missing GitHub Release after later commits", async () => {
     const fixture = createFixture()
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     await runInterrupted(fixture, "HTTP 502")
     const notes = fixture.read("CHANGELOG.md")
@@ -210,7 +281,7 @@ describe("failure after the release commit", () => {
     fixture.git("push", "--quiet")
 
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
     const result = await fixture.run({ resume: true })
     expect(result.error).toBeUndefined()
@@ -628,11 +699,11 @@ describe("resume", () => {
   it("finishes the release without asking with --yes", async () => {
     const fixture = createFixture()
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     await runInterrupted(fixture, "HTTP 502")
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
     const result = await fixture.run({ resume: true, yes: true })
     expect(result.error).toBeUndefined()
@@ -646,7 +717,7 @@ describe("resume", () => {
   it("shows the remaining steps in a dry run", async () => {
     const fixture = createFixture()
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     await runInterrupted(fixture, "HTTP 502")
 
@@ -662,11 +733,11 @@ describe("resume", () => {
   it("stops at a draft GitHub Release", async () => {
     const fixture = createFixture()
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     await runInterrupted(fixture, "HTTP 502")
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
       state.gh.releases.push({
         tag: "v1.0.1",
         title: "v1.0.1",

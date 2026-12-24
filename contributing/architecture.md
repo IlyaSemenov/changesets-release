@@ -46,7 +46,7 @@ In GitHub mode, the local CLI pushes the release commit and dispatches the workf
 - Run the same `inspectRelease` and `finishRelease` in the publishing workflow through `publishFromWorkflow`; do not implement release steps in the workflow template.
 - Never let the workflow check out the `commit` input: its install step runs code of the checkout while the job can publish, and commits of forks are reachable by hash. The workflow runs at `GITHUB_SHA`, finishes only the release of the newest release commit on the remote base branch, and publishes only when `GITHUB_SHA` is that commit, since npm provenance names `GITHUB_SHA`.
 - Add new inputs of the publishing workflow as optional, and pass them in `optionalInputs` of `dispatchWorkflow`, so that workflows copied from an older template keep working.
-- Never dispatch the workflow while a run of it is in progress, and do not publish locally on `--resume` while one is in progress.
+- Never dispatch the workflow while a run of it is in progress, which must be checked again before each retry of the dispatch, and do not publish locally on `--resume` while one is in progress.
 
 ## Unfinished releases
 
@@ -57,10 +57,13 @@ In GitHub mode, the local CLI pushes the release commit and dispatches the workf
 ## External commands
 
 - Run subprocesses that ask for input or take long, such as `changeset publish` and `release:check`, through `runCommand`, which shares the terminal in the CLI.
-- Retry temporary failures of commands that contact a remote service through `retryCommand`, and only when repeating the command after it has taken effect changes nothing.
+- Retry temporary failures of commands that contact a remote service through `retryCommand`, and only when repeating the command after it has taken effect changes nothing, or the failure shows that it has not taken effect.
 - Contact the Git remote only through the functions of `src/git.ts`, which retry `git fetch`, `git ls-remote`, and `git push`; never force a push, so that repeating it is safe.
 - Before retrying a failed push, capture the output of `git push --dry-run --no-verify --porcelain` to detect access errors and check whether all refs are up to date. Skip the push when they are, so that the `pre-push` hook does not run again.
-- Read GitHub through `captureGitHubRead`, which retries temporary failures; never retry a gh command that changes something, since a dropped connection does not prove that GitHub did not apply it.
+- Read GitHub through `captureGitHubRead`, which retries temporary failures.
+- Never retry a gh command that may have sent a change, since a dropped connection does not prove that GitHub did not apply it; read the result from GitHub instead.
+  Continue the release when GitHub has a published release for the tag, or a run of the publishing workflow on the base branch that was not listed before the dispatch, whoever created them: such a run succeeds only when it has finished the newest release commit of that branch.
+  Do not accept a run on another branch, whose workflow file may differ.
 - Do not retry `changeset publish`: npm may report a version that it has accepted as missing.
 
 ## Behavior of external tools
@@ -96,4 +99,5 @@ The design relies on this behavior of the tools and services that a release uses
 - `git ls-remote` lists the peeled `^{}` ref of an annotated tag only when it is requested explicitly.
 - Git exits with 128 when it cannot connect to the remote or the remote refuses access; `git push` exits with 1 when the remote or a hook rejects it, and also when the connection drops during an HTTP upload.
 - A `workflow_dispatch` run uses the workflow file and `GITHUB_SHA` of the dispatched branch tip; re-running a run keeps its `GITHUB_SHA`.
+- `gh workflow run` reads the workflow with a GET request before it requests a run with a POST request, and an error that starts with `Get "https:` comes from that read; other errors, such as of a failed DNS lookup, may not tell which request failed.
 - `gh api --jq` prints string results without JSON quotes; select objects to parse the output as JSON.

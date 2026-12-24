@@ -843,11 +843,11 @@ describe("Latest GitHub Release", () => {
     /** Runs a release that fails to create its GitHub Releases, then lets GitHub accept them again. */
     async function failGitHubReleases(fixture: Fixture) {
       fixture.updateState(state => {
-        state.gh.createFailure = true
+        state.gh.createFailure = "before-creation"
       })
       expect((await fixture.run()).error?.message).toContain("HTTP 502")
       fixture.updateState(state => {
-        state.gh.createFailure = false
+        state.gh.createFailure = null
       })
     }
 
@@ -1104,7 +1104,7 @@ describe("monorepo recovery", () => {
   it("does not trust a scoped registry other than npm on resume", async () => {
     const fixture = createFixture({ monorepo: true })
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     expect((await fixture.run()).error?.message).toContain("HTTP 502")
     fixture.env["npm_config_@fixture:registry"] = "https://npm.example.com/"
@@ -1121,7 +1121,7 @@ describe("monorepo recovery", () => {
       changesets: { all: changeset("patch", "Fix everything.", ["alpha", privatePackage.name]) },
     })
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     expect((await fixture.run()).error?.message).toContain("HTTP 502")
     const config = JSON.parse(fixture.read(".changeset/config.json"))
@@ -1129,7 +1129,7 @@ describe("monorepo recovery", () => {
     fixture.git("commit", "--quiet", "--all", "--message", "Stop tagging private packages")
     fixture.git("push", "--quiet")
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
 
     expect((await fixture.run({ resume: true })).error).toBeUndefined()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import { isTemporaryGitHubFailure, parseGitHubRepository } from "./github"
+import { isTemporaryGitHubFailure, isUnsentDispatchFailure, parseGitHubRepository } from "./github"
 
 describe("parseGitHubRepository", () => {
   it.each([
@@ -83,5 +83,21 @@ describe("isTemporaryGitHubFailure", () => {
 
   it("rejects an interruption", () => {
     expect(isTemporaryGitHubFailure({ code: null, stdout: "", stderr: "" })).toBe(false)
+  })
+})
+
+describe("isUnsentDispatchFailure", () => {
+  it("accepts a dropped connection while gh reads the workflow", () => {
+    const stderr =
+      'Get "https://api.github.com/repos/owner/repo/actions/workflows/publish.yml": EOF'
+    expect(isUnsentDispatchFailure({ code: 1, stdout: "", stderr })).toBe(true)
+  })
+
+  it.each([
+    'could not create workflow dispatch event: Post "https://api.github.com/repos/owner/repo/actions/workflows/1/dispatches": EOF',
+    "could not create workflow dispatch event: HTTP 502: Bad Gateway",
+    "unexpected EOF",
+  ])("rejects %s", stderr => {
+    expect(isUnsentDispatchFailure({ code: 1, stdout: "", stderr })).toBe(false)
   })
 })

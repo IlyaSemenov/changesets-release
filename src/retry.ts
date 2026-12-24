@@ -8,7 +8,8 @@ const retryPauses = [1_000, 2_000, 4_000, 8_000]
  * Runs a command again after temporary failures, with growing pauses, and returns the result of the last attempt.
  *
  * `name` tells the user what is retried, such as `a GitHub request`.
- * `run` gets the number of the attempt, starting with 1, and must be safe to repeat even when a failed attempt has taken effect.
+ * `run` gets the number of the attempt, starting with 1.
+ * It must be safe to repeat after every failure that `isTemporaryFailure` accepts, even when the failed attempt has taken effect.
  */
 export async function retryCommand(
   ctx: Context,

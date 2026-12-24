@@ -64,8 +64,12 @@ export interface FakeState {
       latest?: boolean
       draft?: boolean
     }>
-    /** Makes release creation fail. */
-    createFailure: boolean
+    /** Makes release creation fail with a server error before GitHub creates the release, or lose the response after it. */
+    createFailure: "before-creation" | "after-creation" | null
+    /** Makes `gh workflow run` lose the connection before GitHub starts a run or after it, or null to dispatch normally. */
+    dispatchFailure: "before-dispatch" | "after-dispatch" | null
+    /** Number of next `gh workflow run` commands that lose the connection while reading the workflow, before they request a run. */
+    dispatchReadFailures: number
     /**
      * CI check runs by commit.
      * A run is omitted for `missingReads` reads, then reports `in_progress` for `pendingReads` reads; with `waiting`, it is always awaiting approval.
@@ -142,7 +146,9 @@ export function createFakeState(): FakeState {
       repo: "owner/fixture",
       private: false,
       releases: [],
-      createFailure: false,
+      createFailure: null,
+      dispatchFailure: null,
+      dispatchReadFailures: 0,
       checkRuns: {},
       statuses: {},
       apiFailures: [],

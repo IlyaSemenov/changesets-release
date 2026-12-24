@@ -14,6 +14,7 @@ import {
   getWorkflowState,
   listWorkflowRuns,
   parseGitHubRepository,
+  UnconfirmedDispatchError,
   type WorkflowRun,
 } from "./github"
 import type { RepoFileReader } from "./project"
@@ -80,11 +81,15 @@ export async function findActivePublishRun(ctx: Context, repo: string) {
 }
 
 /**
- * Dispatches the publishing workflow for a release commit on a branch, and returns its run, the one that was not listed before the dispatch.
+ * Dispatches the publishing workflow for a release commit on the base branch, and returns a run on that branch that was not listed before the dispatch.
+ *
+ * The run may come from another dispatch at the same moment, which is safe to follow: a run on the base branch succeeds only when it has finished the newest release commit there.
+ * A run on another branch proves nothing, since it uses the workflow file of its branch.
  *
  * `versions` lists the package versions of the release, as its subject does, for the name of the run.
  * Fails without dispatching while a run is in progress, since it may be publishing the release, or when it cannot read the runs.
- * After the dispatch, prints why and returns null when GitHub does not list the run in time, reading the runs fails with a `ReleaseError`, or Ctrl+C stops the lookup.
+ * When the dispatch fails without telling whether GitHub started a run, looks for the run, and fails with that failure when it does not find one.
+ * After a successful dispatch, prints why and returns null when GitHub does not list the run in time, reading the runs fails with a `ReleaseError`, or Ctrl+C stops the lookup.
  */
 export async function dispatchPublication(
   ctx: Context,
@@ -93,45 +98,69 @@ export async function dispatchPublication(
   commit: string,
   versions: string,
 ): Promise<WorkflowRun | null> {
-  const runs = await listWorkflowRuns(ctx, repo, publishWorkflowFile)
-  const active = runs.find(run => run.status !== "completed")
-  if (active) {
-    throw new ReleaseError(
-      `A run of the publishing workflow is in progress: ${active.url}\nWait for it to finish.`,
-    )
+  let previous = new Set<number>()
+  const checkRuns = async () => {
+    const runs = await listWorkflowRuns(ctx, repo, publishWorkflowFile)
+    const active = runs.find(run => run.status !== "completed")
+    if (active) {
+      throw new ReleaseError(
+        `A run of the publishing workflow is in progress: ${active.url}\nWait for it to finish.`,
+      )
+    }
+    previous = new Set(runs.map(run => run.id))
   }
-  const previous = new Set(runs.map(run => run.id))
+  await checkRuns()
   logStep(ctx, `Dispatching ${publishWorkflowFile} for ${commit.slice(0, 7)}`)
-  // Workflows copied from an older template do not declare `versions`.
-  if (
-    !(await dispatchWorkflow(ctx, repo, publishWorkflowFile, branchRef, { commit }, { versions }))
-  ) {
+  const dispatchResult = await dispatchWorkflow(
+    ctx,
+    repo,
+    publishWorkflowFile,
+    branchRef,
+    { commit },
+    // Another run may start before a repeated dispatch.
+    { optionalInputs: { versions }, beforeRetry: checkRuns },
+  )
+  if (dispatchResult instanceof UnconfirmedDispatchError) {
+    logDetail(ctx, `${dispatchResult.message}\nChecking whether GitHub started the workflow`)
+  } else if (!dispatchResult) {
+    // Workflows copied from an older template do not declare `versions`.
     logDetail(
       ctx,
       `${publishWorkflowPath} does not declare the \`versions\` input. Update it from the template in the changesets-release README to name runs after the released versions.`,
     )
   }
+  let run: WorkflowRun | null = null
   try {
-    return await findDispatchedRun(ctx, repo, previous)
+    run = await findDispatchedRun(ctx, repo, branchRef, previous)
   } catch (error) {
     if (!(error instanceof ReleaseError)) {
       throw error
     }
     logDetail(ctx, ctx.signal?.aborted ? "Stopped looking for the run." : error.message)
-    return null
   }
+  if (!run && dispatchResult instanceof UnconfirmedDispatchError) {
+    throw dispatchResult
+  }
+  return run
 }
 
-/** Looks for the run of the publishing workflow that is not among `previous` runs, and returns null when GitHub does not list it in time. */
-async function findDispatchedRun(ctx: Context, repo: string, previous: Set<number>) {
+/** Looks for a run of the publishing workflow on a branch that is not among `previous` runs, and returns null when GitHub does not list it in time. */
+async function findDispatchedRun(
+  ctx: Context,
+  repo: string,
+  branchRef: string,
+  previous: Set<number>,
+) {
   for (let attempt = 1; ; attempt++) {
     const runs = await listWorkflowRuns(ctx, repo, publishWorkflowFile)
-    const run = runs.find(entry => !previous.has(entry.id))
+    const run = runs.find(
+      entry => !previous.has(entry.id) && `refs/heads/${entry.branch}` === branchRef,
+    )
     if (run) {
       return run
     }
     if (attempt >= runLookupAttempts) {
-      logDetail(ctx, "GitHub has not listed the run yet.")
+      logDetail(ctx, `GitHub has not listed a new run on ${branchRef.replace("refs/heads/", "")}.`)
       return null
     }
     if (attempt === 1) {

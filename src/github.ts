@@ -1,5 +1,11 @@
-import { type Context, logWarning, ReleaseError } from "./context"
-import { captureCommand, type CommandResult, describeFailure, runCommand } from "./exec"
+import { type Context, logDetail, logWarning, ReleaseError } from "./context"
+import {
+  captureCommand,
+  type CommandResult,
+  describeFailure,
+  runCommand,
+  runCommandWithStatus,
+} from "./exec"
 import { retryCommand } from "./retry"
 
 /** Arguments that select github.com, the only supported GitHub host, even when gh defaults to an Enterprise host. */
@@ -120,8 +126,9 @@ export async function getGitHubReleaseState(
  * Creates a GitHub Release for an existing remote tag, titled with the tag name.
  *
  * `latest` makes the release take the `Latest` mark or leave it where it is; without it, GitHub decides.
+ * When gh exits with code 1, succeeds anyway if GitHub has a published release for the tag, whoever created it, as when the connection drops before the response.
  */
-export function createGitHubRelease(
+export async function createGitHubRelease(
   ctx: Context,
   repo: string,
   release: { tag: string; notes: string; prerelease: boolean; latest: boolean | undefined },
@@ -144,7 +151,35 @@ export function createGitHubRelease(
   if (release.latest !== undefined) {
     args.push(release.latest ? "--latest" : "--latest=false")
   }
-  return runCommand(ctx, "gh", args, { input: release.notes })
+  const result = await runCommandWithStatus(ctx, "gh", args, { input: release.notes })
+  if (result.code === 0) {
+    return
+  }
+  const failure = new ReleaseError(describeFailure("gh", args, result))
+  // Other codes mean a missing login or an interruption.
+  if (result.code !== 1) {
+    throw failure
+  }
+  // Checked whatever the reason is: the command may share the terminal, which hides why it failed.
+  logDetail(ctx, `Checking for a GitHub Release for ${release.tag}`)
+  let state: GitHubReleaseState
+  try {
+    state = await getGitHubReleaseState(ctx, repo, release.tag)
+  } catch (error) {
+    if (!(error instanceof ReleaseError)) {
+      throw error
+    }
+    logDetail(ctx, ctx.signal?.aborted ? "Stopped checking the release." : error.message)
+    throw failure
+  }
+  if (state !== "published") {
+    logDetail(
+      ctx,
+      `GitHub ${state === "draft" ? "lists only a draft" : "does not list a release"} for ${release.tag}.`,
+    )
+    throw failure
+  }
+  logDetail(ctx, `GitHub lists a published release for ${release.tag}.`)
 }
 
 /** A CI check of a commit: a check run, such as a GitHub Actions job, or a commit status. */
@@ -244,10 +279,12 @@ export interface WorkflowRun {
   status: string
   /** Result of a completed run, such as `success` or `failure`. */
   conclusion: string | null
+  /** Name of the branch that the run was started on, whose workflow file it uses. */
+  branch: string
   url: string
 }
 
-const workflowRunFilter = "{id, status, conclusion, url: .html_url}"
+const workflowRunFilter = "{id, status, conclusion, branch: .head_branch, url: .html_url}"
 
 /** Lists the latest runs of a workflow started by `workflow_dispatch`, newest first, or none when GitHub does not know the workflow. */
 export async function listWorkflowRuns(ctx: Context, repo: string, workflow: string) {
@@ -279,6 +316,9 @@ export async function getWorkflowRun(ctx: Context, repo: string, id: number) {
  * Starts a workflow with `workflow_dispatch` on a branch, with the workflow file of that branch, and returns whether it passed `optionalInputs`.
  *
  * Dispatches again without `optionalInputs` when GitHub rejects inputs that the workflow does not declare; a rejected dispatch starts no run.
+ * Also retries when gh could not connect while reading the workflow, before it requests a run.
+ * Calls `beforeRetry` before each repeated dispatch.
+ * Returns `UnconfirmedDispatchError` when GitHub may have started a run although gh failed, and fails with `ReleaseError` when no run was started.
  */
 export async function dispatchWorkflow(
   ctx: Context,
@@ -286,8 +326,11 @@ export async function dispatchWorkflow(
   workflow: string,
   ref: string,
   inputs: Record<string, string>,
-  optionalInputs: Record<string, string> = {},
-) {
+  {
+    optionalInputs = {},
+    beforeRetry,
+  }: { optionalInputs?: Record<string, string>; beforeRetry?: () => Promise<void> } = {},
+): Promise<boolean | UnconfirmedDispatchError> {
   const formatArgs = (fields: Record<string, string>) => [
     "workflow",
     "run",
@@ -298,21 +341,47 @@ export async function dispatchWorkflow(
     ref,
     ...Object.entries(fields).flatMap(([name, value]) => ["-f", `${name}=${value}`]),
   ]
+  const dispatch = (args: string[]) =>
+    retryCommand(ctx, "a GitHub request", isUnsentDispatchFailure, async attempt => {
+      if (attempt > 1) {
+        await beforeRetry?.()
+      }
+      return captureCommand(ctx, "gh", args)
+    })
   let args = formatArgs({ ...inputs, ...optionalInputs })
-  let result = await captureCommand(ctx, "gh", args)
+  let result = await dispatch(args)
   const passedOptional =
     result.code === 0 ||
     Object.keys(optionalInputs).length === 0 ||
     // GitHub answers 422 "Unexpected inputs provided: [...]".
     !result.stderr.includes("Unexpected inputs provided")
   if (!passedOptional) {
+    await beforeRetry?.()
     args = formatArgs(inputs)
-    result = await captureCommand(ctx, "gh", args)
+    result = await dispatch(args)
   }
   if (result.code !== 0) {
-    throw new ReleaseError(describeFailure("gh", args, result))
+    const message = describeFailure("gh", args, result)
+    if (isTemporaryGitHubFailure(result) && !isUnsentDispatchFailure(result)) {
+      return new UnconfirmedDispatchError(message)
+    }
+    throw new ReleaseError(message)
   }
   return passedOptional
+}
+
+/**
+ * Checks whether `gh workflow run` failed to connect while reading the workflow with a GET request, which it does before it requests a run.
+ *
+ * Other failures, including unrecognized ones, may have started a run: some errors of gh do not tell which request failed.
+ */
+export function isUnsentDispatchFailure({ code, stderr }: CommandResult) {
+  return code === 1 && stderr.startsWith('Get "https:')
+}
+
+/** A failure to dispatch a workflow that does not tell whether GitHub has started a run, such as a connection that drops before the response. */
+export class UnconfirmedDispatchError extends ReleaseError {
+  override name = "UnconfirmedDispatchError"
 }
 
 /** A failure of a GitHub API request that GitHub refused, such as for a token without access to the resource. */

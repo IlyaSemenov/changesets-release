@@ -543,11 +543,11 @@ describe("CI checks", () => {
   it("does not check CI when resuming", async () => {
     const fixture = createFixture()
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     expect((await fixture.run()).error).toBeDefined()
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
     const calls = fixture.calls("gh").length
     setChecks(fixture, { runs: [{ name: "test", conclusion: "failure" }] })

@@ -27,6 +27,24 @@ function listDispatchFields(fixture: Fixture) {
     .map(args => args.filter((_, index) => args[index - 1] === "-f"))
 }
 
+/** Adds a run of the publishing workflow that someone else dispatched on a branch; it succeeds after `pendingReads` reads. */
+function startForeignRun(
+  fixture: Fixture,
+  { ref, pendingReads }: { ref: string; pendingReads: number },
+) {
+  fixture.updateState(state => {
+    state.gh.runs.push({
+      id: state.gh.runs.length + 1,
+      workflow: "publish.yml",
+      ref,
+      sha: fixture.remoteGit("rev-parse", "main"),
+      inputs: {},
+      pendingReads,
+      conclusion: "success",
+    })
+  })
+}
+
 /** Creates a fixture that publishes from GitHub Actions. */
 function createGitHubFixture(options: FixtureOptions = {}) {
   return createFixture({ github: true, ...options })
@@ -98,6 +116,18 @@ describe("preparing a release for GitHub Actions", () => {
       [`commit=${head}`, `versions=${packageName}@1.0.1`],
       [`commit=${head}`],
     ])
+    // The runs are read again before the second dispatch, since another run may have started.
+    expect(
+      fixture
+        .calls("gh")
+        .flatMap(([command, argument]) =>
+          command === "workflow"
+            ? ["dispatch"]
+            : argument?.includes("publish.yml/runs")
+              ? ["list runs"]
+              : [],
+        ),
+    ).toEqual(["list runs", "dispatch", "list runs", "dispatch", "list runs"])
     expect(fixture.state().gh.runs).toMatchObject([{ inputs: { commit: head } }])
     expect(result.output).toContain(
       ".github/workflows/publish.yml does not declare the `versions` input.",
@@ -138,6 +168,145 @@ describe("preparing a release for GitHub Actions", () => {
     const result = await prepare(fixture)
     expect(result.output).toContain("Retrying a GitHub request: Get ")
     expect(result.output).toContain("The publishing workflow succeeded")
+  })
+
+  it("retries the dispatch when the connection drops before it requests a run", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchReadFailures = 2
+    })
+    const result = await prepare(fixture)
+    expect(result.output).toContain("Retrying a GitHub request: Get ")
+    expect(result.output).not.toContain("Checking whether GitHub started the workflow")
+    expect(result.output).toContain("The publishing workflow succeeded")
+    expect(fixture.state().gh.runs).toHaveLength(1)
+  })
+
+  it("does not retry the dispatch when another run starts meanwhile", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchReadFailures = 1
+    })
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          if (line.startsWith("Retrying a GitHub request")) {
+            startForeignRun(fixture, { ref: "refs/heads/main", pendingReads: 100 })
+          }
+        },
+      },
+    )
+    expect(result.error?.message).toContain("A run of the publishing workflow is in progress")
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("does not follow a run that completed before the dispatch was retried", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchReadFailures = 1
+      state.gh.dispatchFailure = "before-dispatch"
+    })
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          if (line.startsWith("Retrying a GitHub request")) {
+            startForeignRun(fixture, { ref: "refs/heads/main", pendingReads: 0 })
+          }
+        },
+      },
+    )
+    expect(result.error?.message).toContain('/dispatches": EOF')
+    expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
+    expect(listDispatchFields(fixture)).toHaveLength(2)
+  })
+
+  it("fails without looking for a run when the dispatch never requests one", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchReadFailures = 100
+    })
+    const result = await fixture.run()
+    expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
+    expect(result.output).not.toContain("Checking whether GitHub started the workflow")
+    expect(listDispatchFields(fixture)).toHaveLength(5)
+  })
+
+  it("follows the run that GitHub started although the connection dropped during the dispatch", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchFailure = "after-dispatch"
+    })
+    const result = await prepare(fixture)
+    expect(result.output).toContain("Checking whether GitHub started the workflow")
+    expect(result.output).toContain("The publishing workflow succeeded")
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("fails without dispatching again when the connection dropped and GitHub lists no new run", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchFailure = "before-dispatch"
+    })
+    const result = await fixture.run()
+    expect(result.error?.message).toContain('/dispatches": EOF')
+    expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("does not follow a run on another branch after the connection dropped during the dispatch", async () => {
+    const fixture = createGitHubFixture()
+    fixture.updateState(state => {
+      state.gh.dispatchFailure = "before-dispatch"
+    })
+    const result = await fixture.run(
+      {},
+      {
+        onLog: line => {
+          if (line.includes("Checking whether GitHub started the workflow")) {
+            startForeignRun(fixture, { ref: "refs/heads/feature", pendingReads: 0 })
+          }
+        },
+      },
+    )
+    expect(result.error?.message).toContain('/dispatches": EOF')
+    expect(result.output).toContain("GitHub has not listed a new run on main.")
+    expect(result.output).not.toContain("The publishing workflow succeeded")
+  })
+
+  it("fails when it cannot read the runs after the connection dropped during the dispatch", async () => {
+    const fixture = createGitHubFixture()
+    // The first request lists the runs before the dispatch; the lookups after it fail.
+    fixture.updateState(state => {
+      state.gh.dispatchFailure = "after-dispatch"
+      state.gh.apiFailures.push({
+        endpoint: "publish.yml/runs",
+        after: 1,
+        count: 100,
+        error: "network",
+      })
+    })
+    const result = await fixture.run()
+    expect(result.error?.message).toContain('/dispatches": EOF')
+    expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
+    expect(listDispatchFields(fixture)).toHaveLength(1)
+  })
+
+  it("fails on Ctrl+C while looking for a run after the connection dropped during the dispatch", async () => {
+    const fixture = createGitHubFixture()
+    // HEAD gets a passed CI check, so that the release does not wait for GitHub to create checks.
+    fixture.updateState(state => {
+      state.gh.checkRuns[fixture.git("rev-parse", "HEAD")] = [
+        { name: "test", conclusion: "success" },
+      ]
+      state.gh.dispatchFailure = "before-dispatch"
+    })
+    const result = await fixture.run({}, { abortOnLog: "Waiting for GitHub to list the run" })
+    expect(result.output).toContain("Stopped looking for the run.")
+    expect(result.error?.message).toContain('/dispatches": EOF')
+    expect(result.error?.message).toContain("run `changesets-release --resume` to finish it")
+    expect(listDispatchFields(fixture)).toHaveLength(1)
   })
 
   it("warns without failing when it cannot find the dispatched run", async () => {
@@ -655,14 +824,14 @@ describe("publishing workflow", () => {
     await prepare(fixture)
     const release = fixture.git("rev-parse", "HEAD")
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     expect((await fixture.runWorkflow()).error?.message).toContain("HTTP 502")
     fixture.git("commit", "--quiet", "--allow-empty", "--message", "Later change")
     fixture.git("push", "--quiet")
 
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
     expect((await fixture.runWorkflow({ commit: release })).error).toBeUndefined()
     expect(fixture.state().gh.releases.map(entry => entry.tag)).toEqual(["v1.0.1"])
@@ -673,7 +842,7 @@ describe("publishing workflow", () => {
     const fixture = createGitHubFixture()
     await prepare(fixture)
     fixture.updateState(state => {
-      state.gh.createFailure = true
+      state.gh.createFailure = "before-creation"
     })
     const failed = await fixture.runWorkflow()
     expect(failed.error?.message).toContain("HTTP 502")
@@ -681,7 +850,7 @@ describe("publishing workflow", () => {
     expect(fixture.remoteGit("tag")).toBe("v1.0.1")
 
     fixture.updateState(state => {
-      state.gh.createFailure = false
+      state.gh.createFailure = null
     })
     expect((await fixture.runWorkflow()).error).toBeUndefined()
     expectReleased(fixture, "1.0.1")
