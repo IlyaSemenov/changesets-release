@@ -152,6 +152,7 @@ Describe the user-visible change.
 
 ## Checks
 
+- Run `bun dedupe` after changing dependencies: the test workflow fails when `bun.lock` has duplicate versions.
 - Run the `types` script when types or TypeScript configuration change.
 - Run the `test` script when behavior changes.
 - Run the `build` script when the CLI entry point, bundling, or supported runtimes change.
