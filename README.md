@@ -285,6 +285,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          # A cache entry that another workflow wrote could replace what this workflow installs.
+          package-manager-cache: false
 
       - run: npm ci
 
@@ -295,6 +297,7 @@ jobs:
 ```
 
 In a pnpm or Bun project, set up your package manager as in your test workflow and install dependencies with a frozen lockfile, such as `pnpm install --frozen-lockfile` or `bun install --frozen-lockfile`.
+Do not enable caching in this workflow, even if your test workflow does.
 Keep the Node.js setup: Changesets publishes with npm in Bun projects, and trusted publishing needs npm 11.5.1 or later.
 Do not add npm tokens to the workflow or to `.npmrc`: npm would publish with them when trusted publishing fails.
 The workflow stops when npm, or pnpm in a pnpm project, is logged in to the registry with a token.
