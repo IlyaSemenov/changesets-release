@@ -40,6 +40,10 @@ jobs:
       - name: Build package
         run: bun run build
 
+      # The tests run the sources with Bun, so this checks that the build starts on the minimum Node.js version of `engines`.
+      - name: Run the built CLI on the minimum Node.js version
+        run: mise exec node@22.11.0 -- node dist/cli.mjs --help
+
       - name: Typecheck package
         run: bun run types
 
